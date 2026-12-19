@@ -17,7 +17,7 @@ All permissions scoped to selected tenant; no membership means 404 for a resourc
 | Paid | Amount, paid date, committed stock, provider reference, refundable balance | Request refund; no restock. |
 | Refund request | Amount input decimal USD, reason, remaining balance and confirmation of no stock return | Submit once; creates held amount, not money movement. |
 | Awaiting approval | Requester, exact amount/reason, held/remaining amounts | Operator can withdraw own request; finance reviews and approves/rejects with comment; requester cannot approve own. |
-| Refund approved/submitting | “Approved — sending to Stripe”; stable operation reference | Read status; no second submission. |
+| Refund approved/submitting | “Approved — queued for Stripe” or “Sending to Stripe”; stable operation reference | Read status; no second submission. |
 | Provider pending or unknown | “Refund pending” vs “We cannot yet confirm whether Stripe received it. Funds remain held.” Timestamp, last check, next step | Reconcile read-only; no fresh refund on same payment while ambiguous. |
 | Refund succeeded | Refunded amount, total paid, remaining refundable, net paid; receipt ref; timeline | Further approved refund within capacity if no uncertainty. |
 | Failed/rejected/expired | Distinguish proven failure from uncertainty; show reason, released capacity if authoritative | New request allowed only after definitive outcome and fresh state. |
@@ -33,8 +33,8 @@ Desktop ≥1024 px: 216 px left rail; main max readable width 1440; detail two-c
 │ Refund approvals │ Order     Product       Stock     Payment      │
 │                  │ CO-1042   Field bag ×1   Reserved  Awaiting     │
 │                  │ CO-1041   Field bag ×1   Committed Paid         │
-│                  │ CO-1040   Field bag ×1   None      Conflict     │
-│                  │ 1–25 of 120                     Next ›          │
+│                  │ CO-1040   Field bag ×1   Conflict  Not started     │
+│                  │ Showing 1–25                    Next ›          │
 └──────────────────┴───────────────────────────────────────────────┘
 ┌ Orders / CO-1041 ──────────────────────────────────────────────────┐
 │ CO-1041          Paid · Stock committed        Request refund      │
