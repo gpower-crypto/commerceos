@@ -1,0 +1,32 @@
+# Source and evidence register
+Read date 2026-12-19. Library references below are the exact files from the supplied source map. Source authority: user's explicit requirements > approved repo decisions (none recovered) > V9 evidence targets > research rationale. All proposed choices are in review.md.
+
+| Source | Coverage actually retrieved | What it establishes |
+|---|---|---|
+| [Portfolio development plan](https://chatgpt.com/library?file_id=libfile_dbcb6dae682c8191b6c8aaeaedc7cd64&account_id=personal) | Full lines 1–64 | One private repo per product, CommerceOS first, shared contracts before parallel work; reservation/payment/refund states and roles unresolved. |
+| [Engineering patterns](https://chatgpt.com/library?file_id=libfile_c0bf73a02760819192c6316139056a60&account_id=personal) | Retrieved lines 1–259 in windows; reviewed evidence summary, recurring patterns, quality standards, project landscape; not every unrelated paragraph surfaced verbatim | Durable workflow, typed UI, accessibility, tests, controlled action, measured evidence rather than tool inventory. |
+| [Portfolio validation](https://chatgpt.com/library?file_id=libfile_2b7e0f57ae10819182eda67a266a81ad&account_id=personal) | Retrieved 1–127; reviewed coverage, CommerceOS validation and acceptance gates (75–127 re-read) | PostgreSQL invariants, signed events, pending/failed refunds, authorization, action-specific approvals. |
+| [Market audit](https://chatgpt.com/library?file_id=libfile_080b042aa4e881919ece10c53039d69b&account_id=personal) | Retrieved 1–147; reviewed decision, coverage, technology choices, sequence; 84–147 re-read | One SKU workflow, one payment provider, defer broad admin; keep existing stack, apply in parallel. Audit refers to V8, not authoritative for V9 wording. |
+| [V9 comparison](https://chatgpt.com/library?file_id=libfile_99e0f4b7fff88191957fdd8717775926&account_id=personal) | Retrieved text lines 1–175 (3 pages); exact CommerceOS bullets re-read 31–54 and 137–175. No PDF layout review performed. | Full-stack and Applied AI targets below. Frontend V9 does not list CommerceOS. |
+
+Repo inspection: four newly created private repos verified via GitHub metadata; commerceos main README contains only '# commerceos', size 0 at check. Library search for prior CommerceOS architecture found plan, research and instruction copies, no distinct approved spec. Other private chats/unpublished work not confirmed. No app code inspected or written.
+
+## V9 evidence matrix
+| Target (faithful summary of V9 bullet) | Product and mechanism | Reproducible evidence | Work |
+|---|---|---|---|
+| React/Node workflows; PostgreSQL transactions and constraints prevent overselling and excess refunds | Reservation transaction/row locking and capacity checks; refund holds under payment lock; UI conflict states | A01,A05,A06 and E2E, schema SQL, actual DB assertions | W1,W3 |
+| Payment API, signature verified webhooks, idempotent events, durable refund reconciliation | Stripe Checkout, raw signature check, durable inbox/jobs, stable provider keys, read-back | A02–A04,A07–A10 sandbox artifacts and worker crash log | W1,W2 |
+| Role-based approval/audit; tests for concurrent reservations, duplicate events, interrupted refunds | Separate finance approval, append-only activity, server auth | A01,A03,A05,A07,A11,A12 | W1,W2,W3,W4 |
+| Cloud deployed (both variants) | reproducible GCP deploy, migration and recovery | CI commit, URL, smoke/rollback results | W4,W5 |
+| AI: tool-using resolution with order/policy retrieval and schema validated proposal | Read-only tools and typed proposal | versioned eval traces, valid/missing evidence tests | W6 only |
+| AI: deterministic limits, authorization and action-specific approval | Same domain command and persisted approval binding | stale/tampered/unauthorized evals + DB state | W6 only |
+| AI: evaluate tool selection and business state under adversarial inputs, missing evidence, provider failures | labeled fixtures, real deterministic workflow tests | evaluation results with tool/side-effect assertions | W6 only |
+
+Essential foundations: auth, tenant scope, currency, migrations, DB constraints, clear operator UX, CI, logs, deployment. Differentiators: transaction race proof, ambiguity recovery, exact approval and readable activity. Optional/unjustified now: Kubernetes, Kafka, Redis, Temporal, generic event sourcing, multi-provider, multi-currency, warehouse forecasting, custom auth, full compliance program, microservices, generalized AI orchestration. No resume changes authorized. Portfolio supports capability not professional tenure.
+
+## External references actually consulted
+- [Shopify managing order details](https://help.shopify.com/en/manual/fulfillment/managing-orders/managing-order-details), [refunds](https://help.shopify.com/en/manual/fulfillment/managing-orders/refunding-orders), [order statuses](https://help.shopify.com/en/manual/fulfillment/managing-orders/order-status): separate financial and stock state, contextual actions and timeline; deliberately omit return/restock.
+- [Stripe refund statuses](https://support.stripe.com/questions/understanding-refund-statuses?locale=en-GB), [webhooks](https://docs.stripe.com/webhooks), [idempotency](https://docs.stripe.com/api/idempotent_requests), [refunds](https://docs.stripe.com/refunds), [expire Checkout](https://docs.stripe.com/api/checkout/sessions/expire): pending is not success; ordering not guaranteed; API v1 key may replay error; expire only open session. Verify SDK/API version during W0.
+- [Linear contextual menus](https://linear.app/now/invisible-details), [issues](https://linear.app/docs/creating-issues): contextual actions, fast list/detail navigation, preserve draft. Not copying appearance.
+- [Ramp approvals](https://support.ramp.com/setting-up-spend-request-approvals/), [transaction details](https://support.ramp.com/correcting-transaction-merchant-and-date-information-on-ramp/): explicit approval ownership and financial evidence. No policy builder.
+- [WCAG 2.2](https://www.w3.org/TR/WCAG22/), [OWASP session](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html), [CSRF](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html): accessibility and browser security baseline. Documentation study, not authenticated product screenshots or comprehensive visual audit.
