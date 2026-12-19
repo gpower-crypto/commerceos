@@ -17,10 +17,10 @@ describe.skipIf(!url||new URL(url).port!=="55432")("standalone local review entr
    const page=await operator.newPage(),fp=await finance.newPage();
    await page.goto(origin+"/auth/login");await page.getByRole("link",{name:"Alex Morgan · operator"}).click();await page.getByRole("heading",{name:"Orders",exact:true}).waitFor();
    await mkdir("test-results/integrated/review",{recursive:true});await page.screenshot({path:"test-results/integrated/review/seeded-orders.png",fullPage:true});
-   await page.getByRole("button",{name:"+ New order"}).click();const modal=page.getByRole("dialog");await modal.getByRole("combobox").selectOption({label:"Field bag · $100.00 · 11 available"});
+   await page.getByRole("button",{name:"+ New order"}).click();const modal=page.getByRole("dialog");await modal.getByRole("combobox").locator("option").filter({hasText:"Field bag"}).waitFor({state:"attached"});await modal.getByRole("combobox").selectOption({label:"Field bag · $100.00 · 11 available"});
    await modal.getByRole("button",{name:"Create order",exact:true}).click();await page.getByRole("button",{name:"Reserve stock",exact:true}).click();await page.getByRole("button",{name:"Start checkout",exact:true}).click();
    const orderPath=new URL(page.url()).pathname;
-   await page.getByRole("link",{name:"Open sandbox Checkout"}).click();await page.getByRole("button",{name:"Confirm simulated payment"}).click();
+   await page.getByRole("link",{name:"Open simulated Checkout"}).click();await page.getByRole("button",{name:"Confirm simulated payment"}).click();
    await page.getByRole("button",{name:"Request refund",exact:true}).click();const refund=page.getByRole("dialog");await refund.getByLabel("Amount (USD)").fill("30.00");await refund.getByLabel("Explanation").fill("Hands-on smoke refund");
    await refund.getByRole("button",{name:"Send request"}).click();await page.getByText("Hands-on smoke refund",{exact:true}).waitFor();
    await fp.goto(origin+"/auth/login");await fp.getByRole("link",{name:"Sam Rivera · finance"}).click();await fp.goto(origin+"/refunds");
@@ -29,7 +29,7 @@ describe.skipIf(!url||new URL(url).port!=="55432")("standalone local review entr
    await fp.getByText("Approval recorded.",{exact:true}).waitFor();
    await page.goto(origin+orderPath);await page.getByText("Provider confirmed the refund.",{exact:true}).waitFor({timeout:20000});
    await page.screenshot({path:"test-results/integrated/review/complete-journey.png",fullPage:true});
-   await page.getByRole("button",{name:"Sign out",exact:true}).click();await page.getByRole("link",{name:"Sign in with Google"}).waitFor();
+   await page.getByRole("button",{name:"Sign out",exact:true}).click();await page.getByRole("link",{name:"Choose local test identity"}).waitFor();
    await operator.close();await finance.close();
   }finally{
    await browser?.close();if(process.exitCode===null){process.kill("SIGTERM");await new Promise<void>(resolve=>{process.once("exit",()=>resolve());setTimeout(()=>{if(process.exitCode===null)process.kill("SIGKILL");resolve();},5000).unref();});}
