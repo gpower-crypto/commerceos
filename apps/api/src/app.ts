@@ -18,20 +18,21 @@ export function createApp(config:AppConfig){
  if(config.webhook)app.post("/webhooks/stripe",express.raw({type:"application/json",limit:"256kb"}),async(req,res)=>{const signature=req.get("stripe-signature");if(!Buffer.isBuffer(req.body)||!signature){res.sendStatus(400);return;}const out=await config.webhook!(req.body,signature);res.status(out.status).json(out.status===200?{received:true}:{error:"Webhook not accepted"});});
  app.use(express.json({limit:"32kb"}));
  async function identity(req:Request){const i=await config.identity.resolve(req);if(!i)throw new DomainError("UNAUTHENTICATED");return i;}
- async function actor(req:Request,res:Response):Promise<ActorContext>{const i=await identity(req);return {tenantId:Id.parse(req.params.tenantId),actorId:i.userId,roles:[],requestId:String(res.getHeader("X-Request-Id"))};}
+ async function actor(req:Request,res:Response):Promise<ActorContext>{const i=await identity(req);return {tenantId:validId(req.params.tenantId),actorId:i.userId,roles:[],requestId:String(res.getHeader("X-Request-Id"))};}
  async function mutation(req:Request,res:Response){
-  const i=await identity(req);const headers=MutationHeaders.safeParse(req.headers);if(!headers.success||headers.data.origin!==config.origin||!secureEqual(headers.data["x-csrf-token"],i.csrfToken))throw new DomainError("CSRF_INVALID");
-  return {actor:await actor(req,res),key:headers.data["idempotency-key"]};
+  const i=await identity(req);if(!req.is("application/json"))throw new DomainError("VALIDATION_ERROR");const headers=MutationHeaders.safeParse(req.headers);if(!headers.success||headers.data.origin!==config.origin||!secureEqual(headers.data["x-csrf-token"],i.csrfToken))throw new DomainError("CSRF_INVALID");
+  return {actor:{tenantId:validId(req.params.tenantId),actorId:i.userId,roles:[] as ActorContext["roles"],requestId:String(res.getHeader("X-Request-Id"))},key:headers.data["idempotency-key"]};
  }
- const id=(req:Request)=>Id.parse(req.params.id);
+ const id=(req:Request)=>validId(req.params.id);
+ function validId(input:unknown){const parsed=Id.safeParse(input);if(!parsed.success)throw new DomainError("INVALID_ID");return parsed.data;}
  app.get("/api/v1/session",async(req,res)=>{const i=await identity(req);res.json(await config.reads.session(i.userId,i.csrfToken));});
  app.post("/api/v1/session/logout",async(req,res)=>{const i=await identity(req);if(req.get("origin")!==config.origin||!secureEqual(req.get("x-csrf-token")??"",i.csrfToken))throw new DomainError("CSRF_INVALID");await config.identity.logout(req,res);res.sendStatus(204);});
  const p="/api/v1/tenants/:tenantId";
- app.get(p+"/orders",async(req,res)=>res.json(await config.reads.orders(await actor(req,res),OrdersQuery.parse(req.query).limit)));
+ app.get(p+"/orders",async(req,res)=>res.json(await config.reads.orders(await actor(req,res),OrdersQuery.parse(req.query))));
  app.get(p+"/orders/:id",async(req,res)=>res.json(await config.reads.order(await actor(req,res),id(req))));
- app.get(p+"/inventory",async(req,res)=>res.json(await config.reads.inventory(await actor(req,res),InventoryQuery.parse(req.query).limit)));
- app.get(p+"/orders/:id/activity",async(req,res)=>res.json(await config.reads.activity(await actor(req,res),id(req),ActivityQuery.parse(req.query).limit)));
- app.get(p+"/refunds",async(req,res)=>res.json(await config.reads.refunds(await actor(req,res),RefundsQuery.parse(req.query).limit)));
+ app.get(p+"/inventory",async(req,res)=>res.json(await config.reads.inventory(await actor(req,res),InventoryQuery.parse(req.query))));
+ app.get(p+"/orders/:id/activity",async(req,res)=>res.json(await config.reads.activity(await actor(req,res),id(req),ActivityQuery.parse(req.query))));
+ app.get(p+"/refunds",async(req,res)=>res.json(await config.reads.refunds(await actor(req,res),RefundsQuery.parse(req.query))));
  app.get(p+"/refunds/:id",async(req,res)=>res.json(await config.reads.refund(await actor(req,res),id(req))));
  app.get(p+"/operations/:id",async(req,res)=>{const op=await config.reads.getOperation(await actor(req,res),id(req));if(!op)throw new DomainError("NOT_FOUND");res.json(op);});
  app.post(p+"/orders",async(req,res)=>{const a=await mutation(req,res),out=await config.commands.createOrder(a.actor,a.key,req.body);res.location(p.replace(":tenantId",a.actor.tenantId)+"/orders/"+out.resourceId).status(201).json(out);});
