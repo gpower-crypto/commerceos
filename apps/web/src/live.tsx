@@ -11,7 +11,7 @@ type Schema<T>={parse(input:unknown):T};
 class HttpError extends Error{constructor(readonly status:number,readonly code:string,message:string){super(message);}}
 async function api<T>(path:string,schema:Schema<T>,options?:{body:unknown;csrf:string;key:string},signal?:AbortSignal):Promise<T>{
  const response=await fetch(path,{credentials:"same-origin",cache:"no-store",...(signal?{signal}:{}),...(options?{method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":options.key,"X-CSRF-Token":options.csrf},body:JSON.stringify(options.body)}:{})});
- const json=await response.json().catch(()=>null);if(!response.ok){const err=ApiError.safeParse(json);throw new HttpError(response.status,err.success?err.data.error.code:"HTTP_ERROR",err.success?err.data.error.message:"Request failed");}return schema.parse(json);
+ const json=await response.json().catch(()=>null);if(!response.ok){if(response.status===401&&path!=="/api/v1/session"){client.removeQueries({queryKey:["tenant"]});void client.invalidateQueries({queryKey:["session"]});}const err=ApiError.safeParse(json);throw new HttpError(response.status,err.success?err.data.error.code:"HTTP_ERROR",err.success?err.data.error.message:"Request failed");}return schema.parse(json);
 }
 const money=(n:number)=>new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(n/100);
 const label=(s:string)=>s.toLowerCase().replaceAll("_"," ").replace(/^./,c=>c.toUpperCase());
@@ -73,12 +73,15 @@ function Workspace({tenant,roles,actorId,csrf,screen,orderId,setOrderId,setScree
  const [formError,setFormError]=useState("");
  const [retry,setRetry]=useState<Command|null>(null);
  const opener=useRef<HTMLElement|null>(null);
+ const mounted=useRef(true);
+ useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
  const listFields=screen==="orders"?["search","stock","payment","refund","attention","cursor"]:screen==="inventory"?["search","cursor"]:["status","cursor"];
  const filters=paramsFor(search,listFields),filterString=queryString(filters);
  function changeFilter(name:string,value:string){const p=paramsFor(search,listFields);if(value)p.set(name,value);else p.delete(name);if(name!=="cursor")p.delete("cursor");updateQuery(queryString(p));}
  function resetFilters(){updateQuery("");}
- const [activityCursor,setActivityCursor]=useState<string|null>(null);
- useEffect(()=>{setNotice("");setFormError("");setDraft(null);setActivityCursor(null);},[screen,orderId]);
+ const activityCursor=new URLSearchParams(search).get("activityCursor");
+ function setActivityCursor(value:string|null){const p=new URLSearchParams(search);if(value)p.set("activityCursor",value);else p.delete("activityCursor");const next=queryString(p);if(next!==search)updateQuery(next);}
+ useEffect(()=>{setNotice("");setFormError("");setDraft(null);},[screen,orderId]);
  useEffect(()=>{if(!notice)return;const timer=window.setTimeout(()=>setNotice(""),8000);return()=>window.clearTimeout(timer);},[notice]);
  const orders=useQuery({queryKey:[...key,"orders","list",filterString],queryFn:({signal})=>api(base+"/orders"+filterString,OrdersPage,undefined,signal),enabled:screen==="orders"&&!orderId,placeholderData:previous=>previous});
  const inventory=useQuery({queryKey:[...key,"inventory","list",filterString],queryFn:({signal})=>api(base+"/inventory"+filterString,InventoryPage,undefined,signal),enabled:screen==="inventory",placeholderData:previous=>previous});
@@ -87,7 +90,7 @@ function Workspace({tenant,roles,actorId,csrf,screen,orderId,setOrderId,setScree
  const detail=useQuery({queryKey:[...key,"orders",orderId],queryFn:({signal})=>api(base+"/orders/"+orderId,OrderDetail,undefined,signal),enabled:!!orderId,refetchInterval:q=>{const o=q.state.data;return o&&(o.status==="PAYMENT_PENDING"||o.refunds.some(r=>["APPROVED","SUBMITTING","PENDING","UNKNOWN"].includes(r.status)))?(q.state.error?15000:5000):false;}});
  const activity=useQuery({queryKey:[...key,"activity",orderId,activityCursor],queryFn:({signal})=>api(base+"/orders/"+orderId+"/activity"+(activityCursor?"?cursor="+encodeURIComponent(activityCursor):""),ActivityPage,undefined,signal),enabled:!!orderId,refetchInterval:!activityCursor&&detail.data&&(detail.data.status==="PAYMENT_PENDING"||detail.data.refunds.some(r=>["APPROVED","SUBMITTING","PENDING","UNKNOWN"].includes(r.status)))?5000:false});
  const decisionDetail=useQuery({queryKey:[...key,"refunds","detail",refund?.id],queryFn:({signal})=>api(base+"/refunds/"+refund?.id,RefundDetail,undefined,signal),enabled:!!refund&&(draft==="approve"||draft==="reject")});
- const mutation=useMutation({mutationFn:(c:Command)=>api(base+c.path,Receipt,{body:c.body,csrf,key:c.key}),onSuccess:async(r,c)=>{setRetry(null);setDraft(null);setFormError("");setNotice(c.message);setActivityCursor(null);if(c.newOrder){setOrderId(r.resourceId);}await cache.invalidateQueries({queryKey:key});},onError:(e,c)=>{const certain=e instanceof HttpError&&e.status<500;setRetry(certain?null:c);setFormError(e instanceof HttpError?label(e.code):"Response not confirmed. Retry the identical command.");if(certain)void cache.invalidateQueries({queryKey:key});}});
+ const mutation=useMutation({mutationFn:(c:Command)=>api(base+c.path,Receipt,{body:c.body,csrf,key:c.key}),onSuccess:async(r,c)=>{if(!mounted.current)return;setRetry(null);setDraft(null);setFormError("");setNotice(c.message);setActivityCursor(null);if(c.newOrder){setOrderId(r.resourceId);}await cache.invalidateQueries({queryKey:key});},onError:(e,c)=>{if(!mounted.current)return;const certain=e instanceof HttpError&&e.status<500;setRetry(certain?null:c);setFormError(e instanceof HttpError?label(e.code):"Response not confirmed. Retry the identical command.");if(certain)void cache.invalidateQueries({queryKey:key});}});
  const o=detail.data,p=o?.payment;
  function submit(path:string,body:unknown,message:string,newOrder=false){if(retry){setFormError("Resolve the previous unconfirmed request before starting another.");return;}setNotice("");setFormError("");setRetry(null);mutation.mutate({path,body,key:crypto.randomUUID(),message,newOrder});}
  function show(kind:NonNullable<typeof draft>,r:Refund|null=null){if(retry){setFormError("Resolve the previous unconfirmed request before starting another.");return;}opener.current=document.activeElement instanceof HTMLElement?document.activeElement:null;setNotice("");setFormError("");setNote("");setRefund(r);setDraft(kind);}
