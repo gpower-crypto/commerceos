@@ -19,12 +19,12 @@ jobs:
           POSTGRES_DB: commerceos_test
           POSTGRES_USER: commerceos_local
           POSTGRES_PASSWORD: commerceos_local_only
-        ports: [5432:5432]
+        ports: [55432:5432]
         options: >-
           --health-cmd "pg_isready -U commerceos_local -d commerceos_test"
           --health-interval 2s --health-timeout 3s --health-retries 20
     env:
-      TEST_DATABASE_URL: postgresql://commerceos_local:commerceos_local_only@127.0.0.1:5432/commerceos_test
+      TEST_DATABASE_URL: postgresql://commerceos_local:commerceos_local_only@127.0.0.1:55432/commerceos_test
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -53,11 +53,12 @@ jobs:
       - run: node --check apps/api/scripts/identify-google.mjs
       - run: docker compose -f compose.sandbox.yaml config --quiet
       - run: pnpm exec playwright install --with-deps chromium firefox
-      - run: pnpm exec vitest run
+      - run: pnpm exec vitest run --no-file-parallelism
+      - run: node scripts/verify-migration-restore.mjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: integrated-order-detail
+          name: integrated-product-evidence
           path: test-results/integrated
           if-no-files-found: warn
       - run: pnpm --filter @commerceos/worker exec node scripts/verify-stripe.mjs
