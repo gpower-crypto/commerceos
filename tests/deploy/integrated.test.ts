@@ -154,7 +154,7 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
     const modal=page.getByRole("dialog");await modal.waitFor();await modal.getByRole("combobox").waitFor();
     expect((await new AxeBuilder({page}).withTags(["wcag2a","wcag2aa","wcag21a","wcag21aa"]).analyze()).violations.map(v=>v.id)).toEqual([]);
     await page.screenshot({path:"test-results/integrated/"+name+"/create-order.png"});
-    await page.keyboard.press("Escape");await modal.waitFor({state:"hidden"});expect(await page.getByRole("button",{name:"+ New order"}).evaluate(e=>e===document.activeElement)).toBe(true);
+    await page.keyboard.press("Escape");await modal.waitFor({state:"hidden"});await page.waitForFunction(()=>document.activeElement?.textContent?.trim()==="+ New order",undefined,{timeout:2000});
     await page.getByRole("button",{name:new RegExp(data.number)}).click();await capture(page,"order-detail",data.number);
     await page.getByRole("button",{name:"Inventory",exact:true}).click();await page.getByRole("cell",{name:"Field bag",exact:true}).waitFor();await capture(page,"inventory","Inventory");
     await fp.goto(base+"/refunds");await fp.locator("article.refund").first().waitFor();await capture(fp,"refund-approvals","Refund approvals");
