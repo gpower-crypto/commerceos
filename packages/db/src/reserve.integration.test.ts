@@ -11,7 +11,7 @@ describe.skipIf(!url)("real PostgreSQL stock reservation — initial W1 slice",(
  const pool=new pg.Pool({connectionString:url});
  const actor:ActorContext={tenantId:ids.tenant,actorId:ids.operator,roles:["operator"],requestId:"race"};
  beforeAll(async()=>{
-  await pool.query(await readFile(new URL("../migrations/001_orders_stock.sql",import.meta.url),"utf8"));
+  for(const f of ["001_orders_stock.sql","005_membership_lock.sql"])await pool.query(await readFile(new URL("../migrations/"+f,import.meta.url),"utf8"));
   await pool.query("INSERT INTO tenants VALUES($1,'Northstar'),($2,'Cedar')",[ids.tenant,ids.foreignTenant]);
   await pool.query("INSERT INTO users(id,issuer,subject,display_name) VALUES($1,'fixture','alex','Alex'),($2,'fixture','sam','Sam')",[ids.operator,ids.finance]);
   await pool.query("INSERT INTO memberships VALUES($1,$2,'operator'),($1,$3,'finance'),($4,$2,'operator')",[ids.tenant,ids.operator,ids.finance,ids.foreignTenant]);
