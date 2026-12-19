@@ -20,8 +20,11 @@ describe.skipIf(!url||new URL(url).port!=="55432")("standalone local review entr
    await page.getByRole("button",{name:"+ New order"}).click();const modal=page.getByRole("dialog");await modal.getByRole("combobox").locator("option").filter({hasText:"Field bag"}).waitFor({state:"attached"});await modal.getByRole("combobox").selectOption({label:"Field bag · $100.00 · 11 available"});
    await modal.getByRole("button",{name:"Create order",exact:true}).click();await page.getByRole("button",{name:"Reserve stock",exact:true}).click();await page.getByRole("button",{name:"Start checkout",exact:true}).click();
    const orderPath=new URL(page.url()).pathname;
-   await page.getByRole("link",{name:"Open simulated Checkout"}).click();await page.getByRole("button",{name:"Confirm simulated payment"}).click();
-   await page.getByRole("button",{name:"Request refund",exact:true}).click();const refund=page.getByRole("dialog");await refund.getByLabel("Amount (USD)").fill("30.00");await refund.getByLabel("Explanation").fill("Hands-on smoke refund");
+   await page.getByRole("link",{name:"Open simulated Checkout"}).click();
+   const [confirmation]=await Promise.all([page.waitForResponse(r=>r.request().method()==="POST"&&r.url().includes("/__review/checkout/")),page.getByRole("button",{name:"Confirm simulated payment"}).click()]);
+   expect(confirmation.status(),"Simulated Checkout form must pass CSRF and redirect").toBe(303);
+   await page.waitForURL(origin+orderPath);
+   await page.getByRole("button",{name:"Request refund",exact:true}).click({timeout:15000});const refund=page.getByRole("dialog");await refund.getByLabel("Amount (USD)").fill("30.00");await refund.getByLabel("Explanation").fill("Hands-on smoke refund");
    await refund.getByRole("button",{name:"Send request"}).click();await page.getByText("Hands-on smoke refund",{exact:true}).waitFor();
    await fp.goto(origin+"/auth/login");await fp.getByRole("link",{name:"Sam Rivera · finance"}).click();await fp.goto(origin+"/refunds");
    const entry=fp.locator("article.refund").filter({hasText:"Hands-on smoke refund"});await entry.getByRole("button",{name:"Review & approve"}).click();
