@@ -12,11 +12,15 @@ import { CommerceReads } from "../../packages/db/src/reads.js";
 import { PgDurable } from "../../packages/db/src/durable.js";
 import { createApp,testIdentity } from "../../apps/api/src/app.js";
 import { Runner } from "../../apps/worker/src/runner.js";
+import { sandboxStripe } from "../../apps/worker/src/stripe-provider.js";
+import { ingestStripeWebhook } from "../../apps/worker/src/webhook.js";
+import { STRIPE_API_VERSION } from "../../packages/contracts/src/index.js";
 import type { StripePort,CheckoutObservation,PaymentObservation,RefundObservation } from "../../packages/contracts/src/index.js";
 import { ids } from "../fixtures/commerce.js";
 import { OrderDetail,Receipt,Session,CheckoutObservation as Checkout,PaymentObservation as Payment,RefundObservation as Refund } from "../../packages/contracts/src/index.js";
 const url=process.env.TEST_DATABASE_URL;
-const account="sandbox-fixture",origin="http://127.0.0.1:4173",secret=randomUUID();
+const account="sandbox-fixture",origin="http://127.0.0.1:4173",secret=randomUUID(),webhookSecret="whsec_ci_fixture";
+const stripe=sandboxStripe("sk_test_fixture_not_real");
 describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider, no external Stripe calls)",()=>{
  const schema="integrated_"+randomUUID().replaceAll("-","");
  const admin=createPool(url!),pool=createPool(url!,"-c search_path="+schema);
@@ -55,7 +59,7 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
   await pool.query("INSERT INTO catalog_skus(tenant_id,id,code,name,unit_price_minor) VALUES($1,$2,'BAG-01','Field bag',10000)",[ids.tenant,ids.sku]);
   await pool.query("INSERT INTO inventory(tenant_id,sku_id,on_hand) VALUES($1,$2,1)",[ids.tenant,ids.sku]);
   process.env.COMMERCEOS_TEST_AUTH="1";
-  const app=createApp({origin,staticDir:resolve("apps/web/dist"),identity:testIdentity(new Set([ids.operator,ids.finance,ids.viewer,ids.foreignUser]),secret),commands,reads,immediateCheckout:async jobId=>{await runner.runOne(jobId,true);}});
+  const app=createApp({origin,staticDir:resolve("apps/web/dist"),identity:testIdentity(new Set([ids.operator,ids.finance,ids.viewer,ids.foreignUser]),secret),commands,reads,mutationLimit:1000,webhook:(raw,signature)=>ingestStripeWebhook({raw,signature,secret:webhookSecret,account,stripe,inbox:domain}),immediateCheckout:async jobId=>{await runner.runOne(jobId,true);}});
   server=app.listen(4173,"127.0.0.1");await new Promise<void>((resolve,reject)=>{server.once("listening",resolve);server.once("error",reject);});
   const address=server.address();if(!address||typeof address==="string")throw Error("No port");base="http://127.0.0.1:"+address.port;
   for(const u of [ids.operator,ids.finance,ids.viewer,ids.foreignUser])token.set(u,Session.parse((await request(u,"/api/v1/session")).body).csrfToken);
@@ -271,6 +275,8 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
    await pool.query("INSERT INTO refunds(tenant_id,id,payment_id,amount_minor,reason,note,status,requester_id,fingerprint,expires_at,account) SELECT p.tenant_id,gen_random_uuid(),p.id,1000,'OTHER','Synthetic performance fixture',CASE WHEN i=1 THEN 'REQUESTED' ELSE 'SUCCEEDED' END,$2,'sha256:'||repeat('a',64),clock_timestamp()+interval '24 hours',p.account FROM payments p JOIN orders o ON o.tenant_id=p.tenant_id AND o.id=p.order_id CROSS JOIN generate_series(1,3) i WHERE p.tenant_id=$1 AND o.number LIKE 'PERF-%' AND p.status='SUCCEEDED'",[t,actor]);
    await pool.query("INSERT INTO activity(tenant_id,id,aggregate_type,aggregate_id,type,actor_kind,actor_id,correlation_id,summary,data) SELECT o.tenant_id,gen_random_uuid(),'ORDER',o.id,'ORDER_CREATED','USER',$2,'perf-fixture','Synthetic performance history',jsonb_build_object('from',NULL,'to','DRAFT') FROM orders o CROSS JOIN generate_series(1,8) i WHERE o.tenant_id=$1 AND o.number LIKE 'PERF-%'",[t,actor]);
   }
+  // Representative populated database: refresh planner statistics after bulk fixture inserts.
+  await pool.query("ANALYZE orders; ANALYZE catalog_skus; ANALYZE reservations; ANALYZE payments; ANALYZE refunds; ANALYZE inventory; ANALYZE activity; ANALYZE jobs; ANALYZE operations");
   const counts=(await pool.query("SELECT tenant_id,status,count(*)::int AS n FROM orders WHERE number LIKE 'PERF-%' GROUP BY tenant_id,status ORDER BY tenant_id,status")).rows;
   console.log("PERF_MIXED_COUNTS="+JSON.stringify(counts));
   const id=(await pool.query<{id:string}>("SELECT id FROM orders WHERE tenant_id=$1 AND number LIKE 'PERF-%' AND status='PAID' LIMIT 1",[ids.tenant])).rows[0]!.id;
@@ -283,6 +289,15 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
   }
  },60000);
 
+ it("measures durable local mutation receipts, signed webhook acknowledgment and due-job pickup",async()=>{
+  const measures=async(name:string,fn:(i:number)=>Promise<void>)=>{const times:number[]=[];for(let batch=0;batch<20;batch++)await Promise.all(Array.from({length:5},async(_,i)=>{const start=performance.now();await fn(batch*5+i);times.push(performance.now()-start);}));times.sort((a,b)=>a-b);const p95=times[94]!;console.log("PERF_"+name+"_P50_MS="+times[49]!.toFixed(2)+" P95_MS="+p95.toFixed(2)+" n=100 concurrency=5");expect(p95).toBeLessThan(500);};
+  await measures("MUTATION_RECEIPT",async()=>{const r=await request(ids.operator,prefix+"/orders","POST",{skuId:ids.sku,quantity:1});expect(r.status).toBe(201);Receipt.parse(r.body);});
+  const marker=randomUUID().replaceAll("-","");
+  await measures("WEBHOOK_ACK",async i=>{const raw=JSON.stringify({id:"evt_perf_"+marker+"_"+i,object:"event",type:"payment_intent.succeeded",api_version:STRIPE_API_VERSION,created:Math.floor(Date.now()/1000),livemode:false,data:{object:{id:"pi_perf_"+marker+"_"+i}}});const signature=stripe.webhooks.generateTestHeaderString({payload:raw,secret:webhookSecret});const r=await fetch(base+"/webhooks/stripe",{method:"POST",headers:{"content-type":"application/json","stripe-signature":signature},body:raw});expect(r.status).toBe(200);await r.json();});
+  const pending=(await pool.query<{id:string;next_run_at:Date}>("SELECT j.id,j.next_run_at FROM jobs j JOIN webhook_inbox w ON w.id=j.target_id WHERE j.kind='INBOX_PROCESS' AND w.event_id LIKE $1 AND j.state='QUEUED'",["evt_perf_"+marker+"_%"])).rows;expect(pending).toHaveLength(100);
+  const delays:number[]=[];for(let start=0;start<100;start+=5)await Promise.all(pending.slice(start,start+5).map(async j=>{const claim=await domain.claim(j.id);expect(claim).not.toBeNull();delays.push(Math.max(0,Date.now()-j.next_run_at.getTime()));expect(await domain.finish(claim!,{kind:"DONE"})).toBe(true);}));
+  delays.sort((a,b)=>a-b);console.log("PERF_DUE_PICKUP_P95_MS="+delays[94]!.toFixed(2)+" n=100 concurrency=5 explicit healthy local claims");expect(delays[94]).toBeLessThan(120000);
+ },60000);
  it("measures local production-bundle size, desktop and throttled mobile paint and keyboard responsiveness",async()=>{
   const assets=await readdir("apps/web/dist/assets");
   let gzipBytes=0;for(const file of assets.filter(x=>x.endsWith(".js")))gzipBytes+=gzipSync(await readFile("apps/web/dist/assets/"+file)).length;
