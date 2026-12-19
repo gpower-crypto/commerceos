@@ -21,14 +21,14 @@ export async function member(db:DB,a:ActorContext):Promise<Role[]>{
 export function requireRole(roles:Role[],role:Role){if(!roles.includes(role))throw new DomainError("FORBIDDEN");}
 export async function clock(db:DB){const r=await db.query<{now:Date}>("SELECT clock_timestamp() AS now");return r.rows[0]!.now;}
 type StoredReceipt={request_hash:string;resource_id:string;operation_id:string|null;accepted_at:Date};
-export async function command(db:DB,a:ActorContext,route:string,key:string,body:unknown,status:200|201|202,run:()=>Promise<{resourceId:string;operationId:string|null}>):Promise<Receipt>{
+export async function command(db:DB,a:ActorContext,route:string,key:string,body:unknown,status:200|201|202|((result:{resourceId:string;operationId:string|null})=>200|201|202),run:()=>Promise<{resourceId:string;operationId:string|null}>):Promise<Receipt>{
  Id.parse(key);const hash=sha(JSON.stringify(body));
  // Serialize receipt identity before domain locks; no external IO inside transaction.
  await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[JSON.stringify([a.tenantId,a.actorId,route,key])]);
  const prior=(await db.query<StoredReceipt>("SELECT request_hash,resource_id,operation_id,accepted_at FROM command_receipts WHERE tenant_id=$1 AND actor_id=$2 AND route=$3 AND key=$4",[a.tenantId,a.actorId,route,key])).rows[0];
  if(prior){if(prior.request_hash!==hash)throw new DomainError("IDEMPOTENCY_MISMATCH");return {resourceId:prior.resource_id,operationId:prior.operation_id,acceptedAt:prior.accepted_at.toISOString()};}
  const result=await run();const now=await clock(db);
- await db.query("INSERT INTO command_receipts(tenant_id,actor_id,route,key,request_hash,resource_id,operation_id,accepted_at,status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",[a.tenantId,a.actorId,route,key,hash,result.resourceId,result.operationId,now,status]);
+ await db.query("INSERT INTO command_receipts(tenant_id,actor_id,route,key,request_hash,resource_id,operation_id,accepted_at,status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",[a.tenantId,a.actorId,route,key,hash,result.resourceId,result.operationId,now,typeof status==="function"?status(result):status]);
  return {...result,acceptedAt:now.toISOString()};
 }
 export async function audit(db:DB,input:{tenantId:string;id:string;type:string;aggregate:"ORDER"|"REFUND"|"PAYMENT";actorId:string;kind:"USER"|"WORKER";correlation:string;from:string|null;to:string;amount?:number}){
