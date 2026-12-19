@@ -13,3 +13,6 @@ coverage
 *.dump
 **/*.dump
 tests/browser/test-results
+
+# Portfolio evidence is documentation, not application build input.
+docs/screenshots/

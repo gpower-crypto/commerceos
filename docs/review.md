@@ -1,5 +1,5 @@
 # CommerceOS — first-release design review
-Status: APPROVED WITH IMPLEMENTATION CLARIFICATIONS · 2026-12-19 · Owner: Mohan Krishna (system decisions)
+Status: APPROVED WITH IMPLEMENTATION CLARIFICATIONS · 2026-12-19 · Owner: project maintainer (system decisions)
 Owner explicitly approved D01–D12 on 2026-12-19, subject to the binding clarifications below. W0 authorized; W1–W4 authorized only after shared prerequisites verified and independently reviewed. Release approval remains separate. Scope: synthetic merchants, sandbox payments only.
 
 ## Read in this order
