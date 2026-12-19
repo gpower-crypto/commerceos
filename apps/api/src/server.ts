@@ -4,6 +4,7 @@ import {createPool} from "../../../packages/db/src/pool.js";
 import {CommerceCommands} from "../../../packages/db/src/commerce.js";
 import {CommerceReads} from "../../../packages/db/src/reads.js";
 import {PgDurable} from "../../../packages/db/src/durable.js";
+import {operationalStatus} from "../../../packages/db/src/ops.js";
 import {StripeAdapter,sandboxStripe,verifySandboxConfiguration} from "../../worker/src/stripe-provider.js";
 import {Runner} from "../../worker/src/runner.js";
 import {ingestStripeWebhook} from "../../worker/src/webhook.js";
@@ -27,7 +28,7 @@ try{
   let running=true;process.on("SIGINT",()=>{running=false});process.on("SIGTERM",()=>{running=false});
   let lastSweep=0;
   while(running&&(!once||Date.now()-started<40000)){
-   if(Date.now()-lastSweep>=60000){await durable.scheduleSweeps();lastSweep=Date.now();}
+   if(Date.now()-lastSweep>=60000){await durable.scheduleSweeps();const status=await operationalStatus(pool);console.log(JSON.stringify({level:status.alerts.length?"warn":"info",service:"worker",event:"queue_health",commit:process.env.COMMERCEOS_COMMIT??"local",...status}));lastSweep=Date.now();}
    const worked=await runner.runOne();
    if(!worked){if(once)break;await new Promise(resolve=>setTimeout(resolve,1000));}
   }
