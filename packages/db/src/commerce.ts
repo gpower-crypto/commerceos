@@ -7,14 +7,14 @@ import { tx,member,requireRole,clock,command,audit,operation,enqueue,sha } from 
 import type { DB } from "./transaction.js";
 
 export type OrderRow={id:string;sku_id:string;quantity:number;unit_price_minor:string;total_minor:string;status:string;version:string;number:string;updated_at:Date};
-export type PaymentRow={id:string;order_id:string;amount_minor:string;status:string;account:string;captured_minor:string;held_minor:string;refunded_minor:string;review_required:boolean;active_refund_id:string|null;version:string;checkout_session_id:string|null;payment_intent_id:string|null;checkout_url:string|null;last_checked_at:Date|null;next_check_at:Date|null};
+export type PaymentRow={id:string;order_id:string;amount_minor:string;status:string;account:string;captured_minor:string;held_minor:string;refunded_minor:string;review_required:boolean;active_refund_id:string|null;version:string;checkout_session_id:string|null;checkout_status:string|null;payment_intent_id:string|null;checkout_url:string|null;last_checked_at:Date|null;next_check_at:Date|null};
 export type RefundRow={id:string;payment_id:string;amount_minor:string;status:string;reason:"PRICING_CORRECTION"|"CUSTOMER_SERVICE"|"OTHER";note:string;requester_id:string;approver_id:string|null;fingerprint:string;policy_version:number;expires_at:Date;account:string;provider_id:string|null;last_checked_at:Date|null;next_check_at:Date|null};
-export type ReservationRow={id:string;status:string;quantity:number;expires_at:Date};
+export type ReservationRow={id:string;status:string;quantity:number;expires_at:Date;close_reason:string|null};
 export async function lockOrder(db:DB,tenant:string,id:string){const row=(await db.query<OrderRow>("SELECT * FROM orders WHERE tenant_id=$1 AND id=$2 FOR UPDATE",[tenant,id])).rows[0];if(!row)throw new DomainError("NOT_FOUND");return row;}
 export async function lockStock(db:DB,t:string,o:OrderRow){await db.query("SELECT sku_id FROM inventory WHERE tenant_id=$1 AND sku_id=$2 FOR UPDATE",[t,o.sku_id]);}
 export async function lockPayment(db:DB,t:string,orderId:string){const p=(await db.query<PaymentRow>("SELECT * FROM payments WHERE tenant_id=$1 AND order_id=$2 FOR UPDATE",[t,orderId])).rows[0];if(!p)throw new DomainError("INVALID_TRANSITION");return p;}
 export async function lockRefund(db:DB,t:string,id:string){const r=(await db.query<RefundRow>("SELECT * FROM refunds WHERE tenant_id=$1 AND id=$2 FOR UPDATE",[t,id])).rows[0];if(!r)throw new DomainError("NOT_FOUND");return r;}
-export async function reservation(db:DB,t:string,id:string){return (await db.query<ReservationRow>("SELECT id,status,quantity,expires_at FROM reservations WHERE tenant_id=$1 AND order_id=$2 FOR UPDATE",[t,id])).rows[0];}
+export async function reservation(db:DB,t:string,id:string){return (await db.query<ReservationRow>("SELECT id,status,quantity,expires_at,close_reason FROM reservations WHERE tenant_id=$1 AND order_id=$2 FOR UPDATE",[t,id])).rows[0];}
 export function fingerprint(t:string,o:OrderRow,p:PaymentRow,r:RefundRow){return "sha256:"+sha(canonicalApproval({tenantId:t,orderId:o.id,paymentId:p.id,refundId:r.id,amountMinor:Number(r.amount_minor),currency:"USD",reason:r.reason,note:r.note,requesterId:r.requester_id,policyVersion:r.policy_version,expiresAt:r.expires_at.toISOString()}));}
 const result=(resourceId:string,operationId:string|null=null)=>({resourceId,operationId});
 function event(db:DB,a:ActorContext,id:string,type:string,from:string|null,to:string,aggregate:"ORDER"|"REFUND"="ORDER",amount?:number){return audit(db,{tenantId:a.tenantId,id,type,aggregate,actorId:a.actorId,kind:"USER",correlation:a.requestId,from,to,...(amount===undefined?{}:{amount})});}
@@ -56,10 +56,10 @@ export class CommerceCommands{
   return tx(this.pool,async db=>{requireRole(await member(db,a),"operator");return command(db,a,"POST /orders/"+id+"/cancel",key,body,200,async()=>{
    const t=a.tenantId,o=await lockOrder(db,t,id);await lockStock(db,t,o);const h=await reservation(db,t,id);
    if(expectedVersion!==undefined&&Number(o.version)!==expectedVersion)throw new DomainError("INVALID_TRANSITION");
-   // Initial safe cancellation only before provider work; external closure handled by worker sweep.
-   if(!["DRAFT","RESERVED"].includes(o.status))throw new DomainError("INVALID_TRANSITION");
-   if(h?.status==="ACTIVE"){await db.query("UPDATE reservations SET status='RELEASED' WHERE tenant_id=$1 AND id=$2",[t,h.id]);await db.query("UPDATE inventory SET reserved=reserved-$3 WHERE tenant_id=$1 AND sku_id=$2",[t,o.sku_id,h.quantity]);}
-   await db.query("UPDATE orders SET status='CANCELED',version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",[t,id]);await event(db,a,id,"STOCK_RELEASED",o.status,"CANCELED");return result(id);
+   if(!["DRAFT","RESERVED","PAYMENT_PENDING"].includes(o.status))throw new DomainError("INVALID_TRANSITION");
+   const p=o.status==="PAYMENT_PENDING"?await lockPayment(db,t,id):null;
+   const op=await closeReservation(db,t,o,h,p,"CANCELED",a.requestId);
+   await event(db,a,id,op?"PAYMENT_VERIFYING":"STOCK_RELEASED",o.status,op?"PAYMENT_PENDING":"CANCELED");return result(id,op);
   });});
  }
  async requestReconciliation(a:ActorContext,id:string,key:string){
@@ -103,4 +103,28 @@ export class CommerceCommands{
    await db.query("UPDATE payments SET held_minor=held_minor-$3 WHERE tenant_id=$1 AND id=$2",[t,p.id,r.amount_minor]);await touch(db,t,p.id,o.id);await event(db,a,id,"REFUND_"+status,"REQUESTED",status,"REFUND",Number(r.amount_minor));return result(id);
   });});
  }
+}
+
+export async function closeReservation(db:DB,t:string,o:OrderRow,h:ReservationRow|undefined,p:PaymentRow|null,reason:"CANCELED"|"EXPIRED",correlation:string):Promise<string|null>{
+ if(!["DRAFT","RESERVED","PAYMENT_PENDING"].includes(o.status))return null;
+ let op:{id:string;first_possible_submit_at:Date|null}|undefined;
+ if(p)op=(await db.query<{id:string;first_possible_submit_at:Date|null}>("SELECT id,first_possible_submit_at FROM operations WHERE tenant_id=$1 AND payment_id=$2 AND kind='CHECKOUT_CREATE' FOR UPDATE",[t,p.id])).rows[0];
+ if(p&&(!op||op.first_possible_submit_at||p.checkout_session_id||p.payment_intent_id)){
+  if(!h||!op)throw Error("Missing durable checkout identity");
+  await db.query("UPDATE reservations SET status='CLOSING',close_reason=COALESCE(close_reason,$3) WHERE tenant_id=$1 AND id=$2 AND status IN ('ACTIVE','CLOSING')",[t,h.id,reason]);
+  await db.query("UPDATE payments SET status='VERIFYING',checkout_url=NULL,version=version+1 WHERE tenant_id=$1 AND id=$2 AND status<>'SUCCEEDED'",[t,p.id]);
+  await db.query("UPDATE orders SET version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",[t,o.id]);
+  if(p.checkout_session_id&&p.checkout_status!=="expired"&&p.checkout_status!=="complete"){
+   const prior=(await db.query<{id:string}>("SELECT id FROM operations WHERE tenant_id=$1 AND payment_id=$2 AND kind='CHECKOUT_EXPIRE'",[t,p.id])).rows[0];
+   const expire=prior?.id??await operation(db,t,p.id,null,Mutation.parse({kind:"CHECKOUT_EXPIRE",intent:{operationId:randomUUID(),sessionId:p.checkout_session_id}}));
+   await enqueue(db,t,"CHECKOUT_EXPIRE",p.id,expire,correlation,"expire:"+expire,true);return expire;
+  }
+  await enqueue(db,t,"PAYMENT_RECONCILE",p.id,op.id,correlation,"read:"+op.id,true);return op.id;
+ }
+ if(h&&["ACTIVE","CLOSING"].includes(h.status)){
+  await db.query("UPDATE reservations SET status='RELEASED',close_reason=COALESCE(close_reason,$3) WHERE tenant_id=$1 AND id=$2",[t,h.id,reason]);
+  await db.query("UPDATE inventory SET reserved=reserved-$3 WHERE tenant_id=$1 AND sku_id=$2",[t,o.sku_id,h.quantity]);
+ }
+ if(p){await db.query("UPDATE payments SET status='CANCELED_NO_PAY',checkout_url=NULL,version=version+1 WHERE tenant_id=$1 AND id=$2",[t,p.id]);if(op)await db.query("UPDATE operations SET state='CANCELED' WHERE tenant_id=$1 AND id=$2",[t,op.id]);}
+ await db.query("UPDATE orders SET status=$3,version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",[t,o.id,reason]);return null;
 }
