@@ -80,6 +80,7 @@ app.get("/__review/checkout/:id",async(req,res)=>{
  if(!identity||!s){res.sendStatus(404);return;}
  const q=(await pool.query<{tenant_id:string;order_id:string}>("SELECT tenant_id,order_id FROM payments WHERE checkout_session_id=$1",[s.sessionId])).rows[0];
  if(!q||!(await pool.query("SELECT 1 FROM memberships WHERE tenant_id=$1 AND user_id=$2 AND role='operator'",[q.tenant_id,identity.userId])).rowCount){res.sendStatus(404);return;}
+ res.set("Referrer-Policy","same-origin");
  res.send(shell("Simulated Checkout","<p>This is a local provider simulator. No card details or actual Stripe transaction.</p><p>USD "+(s.amountMinor/100).toFixed(2)+" · "+s.status+"</p>"+(s.status==="open"?"<form method='post'><input type='hidden' name='csrf' value='"+identity.csrfToken+"'><button>Confirm simulated payment</button></form>":"")+"<a href='/orders/"+q.order_id+"'>Return to order</a>"));
 });
 app.post("/__review/checkout/:id",express.urlencoded({extended:false,limit:"2kb"}),async(req,res)=>{
