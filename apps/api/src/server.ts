@@ -20,7 +20,7 @@ try{
  // Real provider startup fails closed; never substitutes a simulator.
  await verifySandboxConfiguration(stripe,account,paymentMethodConfiguration);
  const schema=await pool.query<{count:string}>("SELECT count(*) FROM schema_migrations WHERE name IN (\'001_orders_stock.sql\',\'002_payments_jobs.sql\',\'003_read_indexes.sql\',\'004_audit_integrity.sql\')");
- if(Number(schema.rows[0]?.count)!==4)throw Error("Required migrations not applied");
+ if(Number(schema.rows[0]?.count)!==5)throw Error("Required migrations not applied");
  const durable=new PgDurable(pool),runner=new Runner(durable,new StripeAdapter(stripe,account,paymentMethodConfiguration));
  if(process.argv.includes("--worker")||process.argv.includes("--worker-once")){
   const once=process.argv.includes("--worker-once"),started=Date.now();
