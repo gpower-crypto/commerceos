@@ -36,7 +36,7 @@ describe.skipIf(!url||new URL(url).port!=="55432")("standalone local review entr
    await fp.getByText("Approval recorded.",{exact:true}).waitFor();
    await page.goto(origin+orderPath);await page.getByText("Provider confirmed the refund.",{exact:true}).waitFor({timeout:20000});
    await page.screenshot({path:"test-results/integrated/review/complete-journey.png",fullPage:true});
-   await page.getByLabel("Workspace").selectOption({label:"Cedar Workshop"});await page.getByText("Workshop apron",{exact:false}).first().waitFor();expect(await page.getByText("Field bag",{exact:false}).count()).toBe(0);expect(await page.getByRole("button",{name:"+ New order"}).count()).toBe(0);
+   await page.getByRole("combobox",{name:"Workspace",exact:true}).selectOption({label:"Cedar Workshop"});await page.getByText("Workshop apron",{exact:false}).first().waitFor();expect(await page.getByText("Field bag",{exact:false}).count()).toBe(0);expect(await page.getByRole("button",{name:"+ New order"}).count()).toBe(0);
    await page.screenshot({path:"test-results/integrated/review/tenant-switch-viewer.png",fullPage:true});
    await page.getByRole("button",{name:"Sign out",exact:true}).click();await page.getByRole("link",{name:"Choose local test identity"}).waitFor();
    await operator.close();await finance.close();
