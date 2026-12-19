@@ -13,12 +13,14 @@ import {TestProvider} from "../../worker/src/test-provider.js";
 import {Runner} from "../../worker/src/runner.js";
 import {testSessionIdentity} from "./identity.js";
 import {createApp} from "./app.js";
+import {AiProposalService} from "./ai/service.js";
+import {FixtureProposalModel} from "./ai/model.js";
 import type {ActorContext,PaymentObservation} from "../../../packages/contracts/src/index.js";
 
 if(process.env.NODE_ENV!=="test"||process.env.COMMERCEOS_TEST_AUTH!=="1"||process.env.COMMERCEOS_LOCAL_REVIEW!=="1")throw Error("Explicit local test review flags required");
 const origin="http://127.0.0.1:4173",database=process.env.TEST_DATABASE_URL??"postgresql://commerceos_local:commerceos_local_only@127.0.0.1:55432/commerceos_test",url=new URL(database);
 if(url.hostname!=="127.0.0.1"||url.port!=="55432"||url.pathname!=="/commerceos_test")throw Error("Use dedicated disposable loopback test DB, not sandbox DB");
-if(process.env.STRIPE_SANDBOX_SECRET_KEY||process.env.GOOGLE_CLIENT_SECRET)throw Error("Unset external credentials before starting review harness");
+if(process.env.STRIPE_SANDBOX_SECRET_KEY||process.env.GOOGLE_CLIENT_SECRET||process.env.OPENAI_API_KEY)throw Error("Unset external credentials before starting review harness");
 const schema="review_"+randomUUID().replaceAll("-","");
 const admin=createPool(database),pool=createPool(database,"-c search_path="+schema);
 const account="simulated-local",provider=new TestProvider(account,origin),domain=new PgDurable(pool),runner=new Runner(domain,provider),commands=new CommerceCommands(pool,{account,origin,paymentMethodConfiguration:"pmc_fixture"}),reads=new CommerceReads(pool);
@@ -94,7 +96,7 @@ app.post("/__review/checkout/:id",express.urlencoded({extended:false,limit:"2kb"
  await notify(provider.pay(s.sessionId));res.redirect(303,"/orders/"+q.order_id);
 });
 app.get(["/","/orders/:id","/inventory","/refunds"],async(_req,res)=>{const html=await readFile(resolve("apps/web/dist/index.html"),"utf8");res.type("html").send(html.replace("</head>",'<meta name="commerceos-review" content="simulated"></head>'));});
-app.use(createApp({origin,staticDir:resolve("apps/web/dist"),identity:auth.identity,commands,reads,immediateCheckout:async id=>{await runner.runOne(id,true);}}));
+app.use(createApp({origin,staticDir:resolve("apps/web/dist"),identity:auth.identity,commands,reads,ai:new AiProposalService(pool,new FixtureProposalModel()),immediateCheckout:async id=>{await runner.runOne(id,true);}}));
 let busy=false;const timer=setInterval(async()=>{if(busy)return;busy=true;try{for(let i=0;i<10;i++)if(!await runner.runOne())break;}catch{console.error("Review worker failed");}finally{busy=false;}},1000);
 const sweeps=setInterval(()=>{void domain.scheduleSweeps().catch(()=>console.error("Review sweep failed"));},60000);
 const listener=app.listen(4173,"127.0.0.1",()=>console.log("LOCAL SIMULATED PRODUCT REVIEW: "+origin+"/auth/login (disposable schema "+schema+")"));

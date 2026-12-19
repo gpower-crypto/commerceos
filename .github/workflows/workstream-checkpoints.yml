@@ -34,10 +34,11 @@ jobs:
         run: |
           git config user.email integration-ci@example.invalid
           git config user.name integration-ci
-          git merge --no-edit f5bf1b9836381e36966114a16b082529e21e7c8d
+          git merge --no-edit 2e8a108688cdc84b4b20cb63cc4d837382117c26
           git merge --no-edit 5a05f3d33ff376a43b6da5f16768a4cb4cc000f5
-          git merge --no-edit c13197ff7d91411e69f5a313cb5b13a44ae64a8d
-          git log -5 --oneline
+          git merge --no-edit c5e8ecf75fd23e341eecec3f952f8ce0f3b46665
+          git merge --no-edit f99400c028bb742fa69dbd552741635828a437e9
+          git log -6 --oneline
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
@@ -54,7 +55,14 @@ jobs:
       - run: node --check apps/api/scripts/identify-google.mjs && node --check packages/db/scripts/setup-runtime-role.mjs && node --check scripts/assemble-review.mjs
       - run: docker compose -f compose.sandbox.yaml config --quiet
       - run: pnpm exec playwright install --with-deps chromium firefox
-      - run: pnpm exec vitest run --no-file-parallelism
+      - name: Core deterministic and browser acceptance
+        run: pnpm exec vitest run --no-file-parallelism --exclude 'tests/evals/**' --exclude 'tests/deploy/ai-browser.test.ts'
+      - name: Controlled AI eval and database enforcement (independent of core test outcome)
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        run: pnpm exec vitest run tests/evals/ai-refund.test.ts --no-file-parallelism
+      - name: Controlled AI browser journey (independent of other tests)
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        run: pnpm exec vitest run tests/deploy/ai-browser.test.ts --no-file-parallelism
       - name: Build previous verified application for additive-schema rollback
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
         run: |
