@@ -22,14 +22,16 @@ try{
  const schema=await pool.query<{count:string}>("SELECT count(*) FROM schema_migrations WHERE name IN (\'001_orders_stock.sql\',\'002_payments_jobs.sql\',\'003_read_indexes.sql\',\'004_audit_integrity.sql\')");
  if(Number(schema.rows[0]?.count)!==4)throw Error("Required migrations not applied");
  const durable=new PgDurable(pool),runner=new Runner(durable,new StripeAdapter(stripe,account,paymentMethodConfiguration));
- if(process.argv.includes("--worker")){
+ if(process.argv.includes("--worker")||process.argv.includes("--worker-once")){
+  const once=process.argv.includes("--worker-once"),started=Date.now();
   let running=true;process.on("SIGINT",()=>{running=false});process.on("SIGTERM",()=>{running=false});
   let lastSweep=0;
-  while(running){
+  while(running&&(!once||Date.now()-started<40000)){
    if(Date.now()-lastSweep>=60000){await durable.scheduleSweeps();lastSweep=Date.now();}
    const worked=await runner.runOne();
-   if(!worked)await new Promise(resolve=>setTimeout(resolve,1000));
+   if(!worked){if(once)break;await new Promise(resolve=>setTimeout(resolve,1000));}
   }
+  console.log(JSON.stringify({level:"info",service:"worker",commit:process.env.COMMERCEOS_COMMIT??"local",event:"worker_stopped",elapsedMs:Date.now()-started}));
   await pool.end();
  }else{
   const webhookSecret=required("STRIPE_WEBHOOK_SECRET");if(!webhookSecret.startsWith("whsec_"))throw Error("Expected webhook signing secret");
@@ -42,7 +44,7 @@ try{
   server.use(auth.router);
   server.use(createApp({origin,maintenance:process.env.COMMERCEOS_MAINTENANCE==="1",commit:process.env.COMMERCEOS_COMMIT??"local",identity:auth.identity,commands:new CommerceCommands(pool,{account,origin,paymentMethodConfiguration}),reads:new CommerceReads(pool),staticDir:resolve("apps/web/dist"),immediateCheckout:async id=>{await runner.runOne(id,true);},webhook:(raw,signature)=>ingestStripeWebhook({raw,signature,secret:webhookSecret,account,stripe,inbox:durable})}));
   const port=Number(process.env.PORT??4173);
-  const listener=server.listen(port,process.env.HOST??"127.0.0.1",()=>console.log("CommerceOS listening on port "+port));
+  const listener=server.listen(port,process.env.HOST??"127.0.0.1",()=>console.log(JSON.stringify({level:"info",service:"api",commit:process.env.COMMERCEOS_COMMIT??"local",event:"listening",port})));
   const stop=()=>listener.close(()=>{auth.close();void pool.end();});process.on("SIGINT",stop);process.on("SIGTERM",stop);
  }
 }catch(e){await pool.end();throw e;}
