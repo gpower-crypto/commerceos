@@ -1,6 +1,7 @@
 import { afterAll,beforeAll,describe,expect,it } from "vitest";
 import { randomUUID } from "node:crypto";
-import { readFile,mkdir } from "node:fs/promises";
+import { readFile,mkdir,readdir } from "node:fs/promises";
+import {gzipSync} from "node:zlib";
 import { resolve } from "node:path";
 import { chromium,firefox } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
@@ -262,4 +263,42 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
   }
  },60000);
 
+ it("measures local production-bundle size, desktop and throttled mobile paint and keyboard responsiveness",async()=>{
+  const assets=await readdir("apps/web/dist/assets");
+  let gzipBytes=0;for(const file of assets.filter(x=>x.endsWith(".js")))gzipBytes+=gzipSync(await readFile("apps/web/dist/assets/"+file)).length;
+  console.log("UI_INITIAL_JS_GZIP_BYTES="+gzipBytes);expect(gzipBytes).toBeLessThanOrEqual(300*1024);
+  const browser=await chromium.launch();
+  try{
+   for(const mobile of [false,true]){
+    const lcp:number[]=[],cls:number[]=[],interaction:number[]=[];
+    for(let run=0;run<5;run++){
+     const ctx=await browser.newContext({extraHTTPHeaders:headers(ids.operator),viewport:mobile?{width:360,height:800}:{width:1440,height:1000},deviceScaleFactor:mobile?2:1,isMobile:mobile,hasTouch:mobile});
+     try{
+      const page=await ctx.newPage(),cdp=await ctx.newCDPSession(page);
+      if(mobile){await cdp.send("Network.enable");await cdp.send("Network.emulateNetworkConditions",{offline:false,latency:40,downloadThroughput:500000,uploadThroughput:375000,connectionType:"cellular4g"});await cdp.send("Emulation.setCPUThrottlingRate",{rate:4});}
+      await page.addInitScript(()=>{
+       const metrics={lcp:0,cls:0,keys:[] as number[]};
+       Object.defineProperty(window,"__cosMetrics",{value:metrics});
+       new PerformanceObserver(list=>{for(const e of list.getEntries())metrics.lcp=e.startTime;}).observe({type:"largest-contentful-paint",buffered:true});
+       new PerformanceObserver(list=>{for(const e of list.getEntries()){const x=e as PerformanceEntry&{hadRecentInput:boolean;value:number};if(!x.hadRecentInput)metrics.cls+=x.value;}}).observe({type:"layout-shift",buffered:true});
+       window.addEventListener("keydown",()=>{const start=performance.now();requestAnimationFrame(()=>requestAnimationFrame(()=>metrics.keys.push(performance.now()-start)));},{capture:true});
+      });
+      await page.goto(base+"/?search=PERF");await page.locator(".order-row").first().waitFor();
+      await page.waitForFunction(()=>Boolean((window as unknown as {__cosMetrics:{lcp:number}}).__cosMetrics.lcp));
+      await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+      const m=await page.evaluate(()=>(window as unknown as {__cosMetrics:{lcp:number;cls:number;keys:number[]}}).__cosMetrics);
+      lcp.push(m.lcp);cls.push(m.cls);
+      const input=page.getByLabel("Search orders",{exact:true});await input.focus();
+      for(let i=0;i<4;i++){await page.keyboard.press("Backspace");await page.keyboard.press("F");}
+      await page.waitForFunction(()=>(window as unknown as {__cosMetrics:{keys:number[]}}).__cosMetrics.keys.length>=8);
+      interaction.push(...await page.evaluate(()=>(window as unknown as {__cosMetrics:{keys:number[]}}).__cosMetrics.keys));
+     }finally{await ctx.close();}
+    }
+    lcp.sort((a,b)=>a-b);interaction.sort((a,b)=>a-b);
+    const median=lcp[2]!,p95=interaction[Math.ceil(interaction.length*.95)-1]!,maxCls=Math.max(...cls);
+    console.log("UI_"+(mobile?"MOBILE_4X_FAST4G":"DESKTOP")+"_LCP_MEDIAN_MS="+median.toFixed(2)+" CLS_MAX="+maxCls.toFixed(3)+" KEY_TO_TWO_RAF_P95_MS="+p95.toFixed(2)+" runs=5 keys="+interaction.length);
+    expect(median).toBeLessThanOrEqual(2500);expect(maxCls).toBeLessThanOrEqual(.1);expect(p95).toBeLessThanOrEqual(200);
+   }
+  }finally{await browser.close();}
+ },120000);
 });
