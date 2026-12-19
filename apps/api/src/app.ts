@@ -1,0 +1,61 @@
+import express from "express";
+import type { Request,Response,NextFunction } from "express";
+import {randomBytes,randomUUID,timingSafeEqual} from "node:crypto";
+import {Id,MutationHeaders,VersionedCommand,OrdersQuery,InventoryQuery,RefundsQuery,ActivityQuery,errorStatuses,ApiError} from "../../../packages/contracts/src/index.js";
+import type {ActorContext} from "../../../packages/contracts/src/index.js";
+import {CommerceCommands} from "../../../packages/db/src/commerce.js";
+import {CommerceReads} from "../../../packages/db/src/reads.js";
+import {reserveStock} from "../../../packages/db/src/reserve.js";
+import {DomainError} from "../../../packages/domain/src/errors.js";
+
+export type Identity={userId:string;csrfToken:string};
+export type IdentityProvider={resolve(req:Request):Promise<Identity|null>;logout(req:Request,res:Response):Promise<void>};
+export type AppConfig={origin:string;identity:IdentityProvider;commands:CommerceCommands;reads:CommerceReads;immediateCheckout?:(jobId:string)=>Promise<void>;webhook?:(raw:Buffer,signature:string)=>Promise<{status:200|400|503}>};
+function secureEqual(a:string,b:string){const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y);}
+export function createApp(config:AppConfig){
+ const app=express();app.disable("x-powered-by");
+ app.use((_req,res,next)=>{res.set({"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin","X-Frame-Options":"DENY","X-Request-Id":randomUUID()});next();});
+ if(config.webhook)app.post("/webhooks/stripe",express.raw({type:"application/json",limit:"256kb"}),async(req,res)=>{const signature=req.get("stripe-signature");if(!Buffer.isBuffer(req.body)||!signature){res.sendStatus(400);return;}const out=await config.webhook!(req.body,signature);res.status(out.status).json(out.status===200?{received:true}:{error:"Webhook not accepted"});});
+ app.use(express.json({limit:"32kb"}));
+ async function identity(req:Request){const i=await config.identity.resolve(req);if(!i)throw new DomainError("UNAUTHENTICATED");return i;}
+ async function actor(req:Request,res:Response):Promise<ActorContext>{const i=await identity(req);return {tenantId:Id.parse(req.params.tenantId),actorId:i.userId,roles:[],requestId:String(res.getHeader("X-Request-Id"))};}
+ async function mutation(req:Request,res:Response){
+  const i=await identity(req);const headers=MutationHeaders.safeParse(req.headers);if(!headers.success||headers.data.origin!==config.origin||!secureEqual(headers.data["x-csrf-token"],i.csrfToken))throw new DomainError("CSRF_INVALID");
+  return {actor:await actor(req,res),key:headers.data["idempotency-key"]};
+ }
+ const id=(req:Request)=>Id.parse(req.params.id);
+ app.get("/api/v1/session",async(req,res)=>{const i=await identity(req);res.json(await config.reads.session(i.userId,i.csrfToken));});
+ app.post("/api/v1/session/logout",async(req,res)=>{const i=await identity(req);if(req.get("origin")!==config.origin||!secureEqual(req.get("x-csrf-token")??"",i.csrfToken))throw new DomainError("CSRF_INVALID");await config.identity.logout(req,res);res.sendStatus(204);});
+ const p="/api/v1/tenants/:tenantId";
+ app.get(p+"/orders",async(req,res)=>res.json(await config.reads.orders(await actor(req,res),OrdersQuery.parse(req.query).limit)));
+ app.get(p+"/orders/:id",async(req,res)=>res.json(await config.reads.order(await actor(req,res),id(req))));
+ app.get(p+"/inventory",async(req,res)=>res.json(await config.reads.inventory(await actor(req,res),InventoryQuery.parse(req.query).limit)));
+ app.get(p+"/orders/:id/activity",async(req,res)=>res.json(await config.reads.activity(await actor(req,res),id(req),ActivityQuery.parse(req.query).limit)));
+ app.get(p+"/refunds",async(req,res)=>res.json(await config.reads.refunds(await actor(req,res),RefundsQuery.parse(req.query).limit)));
+ app.get(p+"/refunds/:id",async(req,res)=>res.json(await config.reads.refund(await actor(req,res),id(req))));
+ app.get(p+"/operations/:id",async(req,res)=>{const op=await config.reads.getOperation(await actor(req,res),id(req));if(!op)throw new DomainError("NOT_FOUND");res.json(op);});
+ app.post(p+"/orders",async(req,res)=>{const a=await mutation(req,res),out=await config.commands.createOrder(a.actor,a.key,req.body);res.location(p.replace(":tenantId",a.actor.tenantId)+"/orders/"+out.resourceId).status(201).json(out);});
+ app.post(p+"/orders/:id/reserve",async(req,res)=>{const a=await mutation(req,res);res.json(await reserveStock(config.commands.pool,a.actor,id(req),a.key,VersionedCommand.parse(req.body).expectedVersion));});
+ app.post(p+"/orders/:id/cancel",async(req,res)=>{const a=await mutation(req,res);res.json(await config.commands.cancel(a.actor,id(req),a.key,VersionedCommand.parse(req.body).expectedVersion));});
+ app.post(p+"/orders/:id/checkout",async(req,res)=>{const a=await mutation(req,res);const out=await config.commands.startCheckout(a.actor,id(req),a.key,VersionedCommand.parse(req.body).expectedVersion);
+  // Optional bounded shared runner; caller must await and leave durable job for recovery on failure.
+  if(config.immediateCheckout)try{await config.immediateCheckout(out.jobId);}catch{/* durable receipt still valid */}
+  res.status(202).json(out.receipt);
+ });
+ app.post(p+"/orders/:id/refunds",async(req,res)=>{const a=await mutation(req,res);res.status(201).json(await config.commands.requestRefund(a.actor,id(req),a.key,req.body));});
+ for(const decision of ["approve","reject","withdraw"] as const)app.post(p+"/refunds/:id/"+decision,async(req,res)=>{const a=await mutation(req,res);res.status(decision==="approve"?202:200).json(await config.commands.decideRefund(a.actor,id(req),a.key,decision,req.body));});
+ app.post(p+"/orders/:id/reconcile",async(req,res)=>{const a=await mutation(req,res);res.status(202).json(await config.commands.requestReconciliation(a.actor,id(req),a.key));});
+ app.use("/api",(_req,res)=>res.status(404).json({error:{code:"NOT_FOUND",message:"Resource not found",requestId:String(res.getHeader("X-Request-Id")),retryable:false}}));
+ app.use((err:unknown,_req:Request,res:Response,_next:NextFunction)=>{
+  const bad=err instanceof Error&&err.name==="ZodError",json=err instanceof SyntaxError;
+  const code=err instanceof DomainError?err.code:bad?"VALIDATION_ERROR":json?"MALFORMED_JSON":"INTERNAL_ERROR";
+  const status=errorStatuses[code];res.status(status).json(ApiError.parse({error:{code,message:code==="INTERNAL_ERROR"?"Request could not be completed":code.toLowerCase().replaceAll("_"," "),requestId:String(res.getHeader("X-Request-Id")),retryable:status===503,...(err instanceof DomainError?{details:err.details}:{})}}));
+ });
+ return app;
+}
+// Test-only identity injection. No production header-based auth or public demo identity.
+export function testIdentity(allowed:ReadonlySet<string>,secret:string):IdentityProvider{
+ if(process.env.NODE_ENV!=="test"||process.env.COMMERCEOS_TEST_AUTH!=="1")throw Error("Test identity disabled");
+ const csrfToken=randomBytes(32).toString("hex");
+ return {async resolve(req){const id=req.get("x-test-user");return req.get("x-test-secret")===secret&&id&&allowed.has(id)?{userId:id,csrfToken}:null;},async logout(){/* no persistent test session */}};
+}
