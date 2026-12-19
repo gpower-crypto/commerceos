@@ -17,7 +17,7 @@ describe.skipIf(!url)("tenant endpoint matrix and HTTP security — actual Postg
  const foreignOrder=randomUUID(),foreignRefund=randomUUID(),foreignOp=randomUUID(),foreignPayment=randomUUID(),foreignSku=randomUUID();
  let server:Server,token:string,foreignToken:string;
  const auth=(user:string)=>({"x-test-user":user,"x-test-secret":secret});
- async function call(path:string,method="GET",body?:unknown,user=ids.operator,key=randomUUID()){
+ async function call(path:string,method="GET",body?:unknown,user:string=ids.operator,key=randomUUID()){
   const res=await fetch(origin+path,{method,headers:{...auth(user),...(method==="POST"?{"content-type":"application/json",origin,"idempotency-key":key,"x-csrf-token":user===ids.foreignUser?foreignToken:token}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});
   return {status:res.status,body:await res.json(),headers:res.headers};
  }
