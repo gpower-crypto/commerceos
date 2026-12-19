@@ -18,22 +18,30 @@ export class Runner{
    if(work.kind!=="OPERATION")return false;
    const ctx=work.context;
    if(c.job.kind==="CHECKOUT_CREATE"||c.job.kind==="CHECKOUT_EXPIRE"||c.job.kind==="REFUND_SUBMIT"){
-    // Recovery first: a possible previous send is never assumed to have failed.
-    if(ctx.firstPossibleSubmitAt){if(immediate){await this.retry(c,"DURABLE_RECOVERY");return true;}await this.reconcile(c,ctx);return true;}
-    // For refunds scan every page before any new provider mutation; unrelated refunds freeze.
+    if(ctx.state&&["SUCCEEDED","FAILED","CANCELED","REVIEW_REQUIRED"].includes(ctx.state)){await this.domain.finish(c,{kind:"DONE"});return true;}
+    // Read first after any possible send. Only a fully traversed, successful read with no
+    // match can reach the same-key retry path; W1 independently enforces deadline and authority.
+    if(ctx.firstPossibleSubmitAt){if(immediate){await this.retry(c,"DURABLE_RECOVERY");return true;}await this.reconcile(c,ctx,true);return true;}
     if(c.job.kind==="REFUND_SUBMIT"){
      const scan=await this.scan(c,ctx);if(scan!=="APPLIED"){await this.complete(c,scan);return true;}
     }
-    if(!ctx.paramsHash){await this.retry(c,"MISSING_INTENT");return true;}
-    const started=performance.now(),g=await this.domain.authorizeDispatch(c,ctx.operationId,ctx.paramsHash,immediate?3500:10000);
-    if(!g){await this.retry(c,"DISPATCH_DENIED");return true;}
-    const revised={...ctx,revision:g.permit.expectedRevision,firstPossibleSubmitAt:g.permit.firstPossibleSubmitAt};
-    if(!canDispatch({grant:g,jobId:c.job.jobId,leaseToken:c.leaseToken,computedParamsHash:hash(canonicalMutation(g.mutation)),wallNowMs:Date.now(),elapsedSinceAuthorizationStartMs:performance.now()-started})){await this.retry(c,"DEADLINE");return true;}
-    const result=await (g.mutation.kind==="CHECKOUT_CREATE"?this.stripe.createCheckout(g.mutation.intent,g.permit):g.mutation.kind==="CHECKOUT_EXPIRE"?this.stripe.expireCheckout(g.mutation.intent,g.permit):this.stripe.createRefund(g.mutation.intent,g.permit));
-    await this.handle(c,revised,result);return true;
+    await this.dispatch(c,ctx,immediate);return true;
    }
    await this.reconcile(c,ctx);return true;
   }catch{await this.retry(c,"WORKER_EXCEPTION");return true;}
+ }
+ private async dispatch(c:JobClaim,ctx:OperationContext,immediate=false){
+  if(!ctx.paramsHash){await this.retry(c,"MISSING_INTENT");return;}
+  const started=performance.now(),g=await this.domain.authorizeDispatch(c,ctx.operationId,ctx.paramsHash,immediate?3500:10000);
+  if(!g){
+   const fresh=await this.domain.loadClaim(c);
+   if(fresh.kind==="OPERATION"&&fresh.context.state&&["SUCCEEDED","FAILED","CANCELED","REVIEW_REQUIRED"].includes(fresh.context.state)){await this.domain.finish(c,{kind:"DONE"});return;}
+   await this.retry(c,"DISPATCH_DENIED");return;
+  }
+  const revised={...ctx,revision:g.permit.expectedRevision,firstPossibleSubmitAt:g.permit.firstPossibleSubmitAt};
+  if(g.permit.operationId!==ctx.operationId||g.permit.paramsHash!==ctx.paramsHash||!canDispatch({grant:g,jobId:c.job.jobId,leaseToken:c.leaseToken,computedParamsHash:hash(canonicalMutation(g.mutation)),wallNowMs:Date.now(),elapsedSinceAuthorizationStartMs:performance.now()-started})){await this.retry(c,"DEADLINE");return;}
+  const result=await (g.mutation.kind==="CHECKOUT_CREATE"?this.stripe.createCheckout(g.mutation.intent,g.permit):g.mutation.kind==="CHECKOUT_EXPIRE"?this.stripe.expireCheckout(g.mutation.intent,g.permit):this.stripe.createRefund(g.mutation.intent,g.permit));
+  await this.handle(c,revised,result);
  }
  private async retry(c:JobClaim,code:string){const delay=[5000,30000,120000,300000][Math.min(c.attempt-1,3)]??300000;await this.domain.finish(c,{kind:"RETRY",code,nextRunAt:new Date(Date.now()+delay+Math.floor(Math.random()*1000)).toISOString()});}
  private async complete(c:JobClaim,result:ApplyResult){if(result==="APPLIED"||result==="REVIEW_REQUIRED")await this.domain.finish(c,{kind:"DONE"});else if(result==="RECONCILE")await this.retry(c,"RECONCILE");}
@@ -58,13 +66,17 @@ export class Runner{
    if(seen.has(cursor))return "RECONCILE";seen.add(cursor);
   }return "RECONCILE";
  }
- private async reconcile(c:JobClaim,ctx:OperationContext){
+ private async reconcile(c:JobClaim,ctx:OperationContext,allowRetry=false){
   if(ctx.refundId){
    if(ctx.refundIdAtProvider){await this.handle(c,ctx,await this.stripe.retrieveRefund(ctx.refundIdAtProvider,ctx.revision));return;}
    if(!ctx.paymentIntentId){await this.retry(c,"MISSING_PAYMENT");return;}
    let cursor:string|null=null,match:RefundObservation|null=null;const seen=new Set<string>(),all:RefundObservation[]=[];
-   for(let i=0;i<100;i++){const r=await this.stripe.listRefunds(ctx.paymentIntentId,cursor,ctx.revision);if(r.kind!=="OBSERVED"){await this.retry(c,r.code);return;}all.push(...r.value.items);for(const v of r.value.items)if(v.operationId===ctx.operationId){if(match){await this.handle(c,ctx,{kind:"MISMATCH",code:"MULTIPLE_REFUNDS"});return;}match=v;}cursor=r.value.nextCursor;if(!cursor){const outcome=await this.domain.applyRefundScan(c,ctx,{complete:true,refunds:all});if(outcome!=="APPLIED"){await this.complete(c,outcome);return;}if(match)await this.handle(c,ctx,{kind:"OBSERVED",value:match});else await this.retry(c,"REFUND_UNCONFIRMED");return;}if(seen.has(cursor))break;seen.add(cursor);}
+   for(let i=0;i<100;i++){const r=await this.stripe.listRefunds(ctx.paymentIntentId,cursor,ctx.revision);if(r.kind!=="OBSERVED"){await this.retry(c,r.code);return;}all.push(...r.value.items);for(const v of r.value.items)if(v.operationId===ctx.operationId){if(match){await this.handle(c,ctx,{kind:"MISMATCH",code:"MULTIPLE_REFUNDS"});return;}match=v;}cursor=r.value.nextCursor;if(!cursor){const outcome=await this.domain.applyRefundScan(c,ctx,{complete:true,refunds:all});if(outcome!=="APPLIED"){await this.complete(c,outcome);return;}if(match)await this.handle(c,ctx,{kind:"OBSERVED",value:match});else if(allowRetry&&c.job.kind==="REFUND_SUBMIT")await this.dispatch(c,ctx);else await this.retry(c,"REFUND_UNCONFIRMED");return;}if(seen.has(cursor))break;seen.add(cursor);}
    await this.retry(c,"INCOMPLETE_SCAN");return;
+  }
+  if(allowRetry&&c.job.kind==="CHECKOUT_EXPIRE"&&ctx.checkoutSessionId){
+   const current=await this.stripe.retrieveCheckout(ctx.checkoutSessionId,ctx.revision);
+   if(current.kind==="OBSERVED"&&current.value.status==="open")await this.dispatch(c,ctx);else await this.handle(c,ctx,current);return;
   }
   if(ctx.paymentIntentId){
    const r=await this.stripe.retrievePayment(ctx.paymentIntentId,ctx.revision);
@@ -83,7 +95,7 @@ export class Runner{
   if(ctx.checkoutSessionId){await this.handle(c,ctx,await this.stripe.retrieveCheckout(ctx.checkoutSessionId,ctx.revision));return;}
   if(ctx.firstPossibleSubmitAt){
    let cursor:string|null=null,found:ProviderObservation|null=null;const seen=new Set<string>();
-   for(let i=0;i<100;i++){const result=await this.stripe.findCheckoutByIntent({operationId:ctx.checkoutCreateOperationId,createdAfter:new Date(Date.parse(ctx.firstPossibleSubmitAt)-60000).toISOString(),createdBefore:new Date().toISOString(),cursor,revision:ctx.revision});if(result.kind!=="OBSERVED"){await this.retry(c,result.code);return;}for(const v of result.value.items){if(found){await this.handle(c,ctx,{kind:"MISMATCH",code:"MULTIPLE_CHECKOUTS"});return;}found=v;}cursor=result.value.nextCursor;if(!cursor){if(found)await this.handle(c,ctx,{kind:"OBSERVED",value:found});else await this.retry(c,"CHECKOUT_UNCONFIRMED");return;}if(seen.has(cursor))break;seen.add(cursor);}
+   for(let i=0;i<100;i++){const result=await this.stripe.findCheckoutByIntent({operationId:ctx.checkoutCreateOperationId,createdAfter:new Date(Date.parse(ctx.firstPossibleSubmitAt)-60000).toISOString(),createdBefore:new Date().toISOString(),cursor,revision:ctx.revision});if(result.kind!=="OBSERVED"){await this.retry(c,result.code);return;}for(const v of result.value.items){if(found){await this.handle(c,ctx,{kind:"MISMATCH",code:"MULTIPLE_CHECKOUTS"});return;}found=v;}cursor=result.value.nextCursor;if(!cursor){if(found)await this.handle(c,ctx,{kind:"OBSERVED",value:found});else if(allowRetry&&c.job.kind==="CHECKOUT_CREATE")await this.dispatch(c,ctx);else await this.retry(c,"CHECKOUT_UNCONFIRMED");return;}if(seen.has(cursor))break;seen.add(cursor);}
   }
   await this.retry(c,"CHECKOUT_UNCONFIRMED");
  }
