@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
-import { CreateOrder, VersionedCommand, RequestRefund, ApproveRefund, RejectRefund, canonicalApproval, Mutation } from "../../contracts/src/index.js";
+import { CreateOrder, VersionedCommand, RequestRefund, ApproveRefund, RejectRefund, EmptyCommand, canonicalApproval, Mutation } from "../../contracts/src/index.js";
 import type { ActorContext, Receipt } from "../../contracts/src/index.js";
 import { DomainError } from "../../domain/src/errors.js";
 import { tx,member,requireRole,clock,command,audit,operation,enqueue,sha } from "./transaction.js";
@@ -51,6 +51,27 @@ export class CommerceCommands{
    const job=(await db.query<{id:string}>("SELECT id FROM jobs WHERE tenant_id=$1 AND operation_id=$2 AND kind='CHECKOUT_CREATE'",[a.tenantId,receipt.operationId])).rows[0];if(!job)throw Error("Checkout job missing");return {receipt,jobId:job.id};
   });
  }
+ async cancel(a:ActorContext,id:string,key:string,expectedVersion?:number){
+  const body=VersionedCommand.parse(expectedVersion===undefined?{}:{expectedVersion});
+  return tx(this.pool,async db=>{requireRole(await member(db,a),"operator");return command(db,a,"POST /orders/"+id+"/cancel",key,body,200,async()=>{
+   const t=a.tenantId,o=await lockOrder(db,t,id);await lockStock(db,t,o);const h=await reservation(db,t,id);
+   if(expectedVersion!==undefined&&Number(o.version)!==expectedVersion)throw new DomainError("INVALID_TRANSITION");
+   // Initial safe cancellation only before provider work; external closure handled by worker sweep.
+   if(!["DRAFT","RESERVED"].includes(o.status))throw new DomainError("INVALID_TRANSITION");
+   if(h?.status==="ACTIVE"){await db.query("UPDATE reservations SET status='RELEASED' WHERE tenant_id=$1 AND id=$2",[t,h.id]);await db.query("UPDATE inventory SET reserved=reserved-$3 WHERE tenant_id=$1 AND sku_id=$2",[t,o.sku_id,h.quantity]);}
+   await db.query("UPDATE orders SET status='CANCELED',version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",[t,id]);await event(db,a,id,"STOCK_RELEASED",o.status,"CANCELED");return result(id);
+  });});
+ }
+ async requestReconciliation(a:ActorContext,id:string,key:string){
+  return tx(this.pool,async db=>{requireRole(await member(db,a),"finance");return command(db,a,"POST /orders/"+id+"/reconcile",key,{},202,async()=>{
+   const t=a.tenantId,o=await lockOrder(db,t,id),p=await lockPayment(db,t,o.id);
+   const op=(await db.query<{id:string}>("SELECT id FROM operations WHERE tenant_id=$1 AND payment_id=$2 AND kind='CHECKOUT_CREATE'",[t,p.id])).rows[0];if(!op)throw new DomainError("INVALID_TRANSITION");
+   await enqueue(db,t,"PAYMENT_RECONCILE",p.id,op.id,a.requestId,"read:"+op.id,true);
+   const pending=(await db.query<{id:string;refund_id:string}>("SELECT op.id,op.refund_id FROM operations op JOIN refunds r ON r.tenant_id=op.tenant_id AND r.id=op.refund_id WHERE op.tenant_id=$1 AND op.payment_id=$2 AND r.status IN ('SUBMITTING','UNKNOWN','PENDING')",[t,p.id])).rows;
+   for(const x of pending)await enqueue(db,t,"REFUND_RECONCILE",x.refund_id,x.id,a.requestId,"read:"+x.id,true);
+   return result(id,op.id);
+  });});
+ }
  async requestRefund(a:ActorContext,id:string,key:string,input:unknown){
   const body=RequestRefund.parse(input);
   return tx(this.pool,async db=>{requireRole(await member(db,a),"operator");return command(db,a,"POST /orders/"+id+"/refunds",key,body,201,async()=>{
@@ -65,7 +86,7 @@ export class CommerceCommands{
   });});
  }
  async decideRefund(a:ActorContext,id:string,key:string,decision:"approve"|"reject"|"withdraw",input:unknown){
-  const body=decision==="approve"?ApproveRefund.parse(input):decision==="reject"?RejectRefund.parse(input):{}; 
+  const body=decision==="approve"?ApproveRefund.parse(input):decision==="reject"?RejectRefund.parse(input):EmptyCommand.parse(input); 
   return tx(this.pool,async db=>{requireRole(await member(db,a),decision==="withdraw"?"operator":"finance");return command(db,a,"POST /refunds/"+id+"/"+decision,key,body,decision==="approve"?202:200,async()=>{
    const t=a.tenantId,ref=(await db.query<{order_id:string}>("SELECT p.order_id FROM refunds r JOIN payments p ON p.tenant_id=r.tenant_id AND p.id=r.payment_id WHERE r.tenant_id=$1 AND r.id=$2",[t,id])).rows[0];if(!ref)throw new DomainError("NOT_FOUND");
    const o=await lockOrder(db,t,ref.order_id),p=await lockPayment(db,t,o.id),r=await lockRefund(db,t,id),now=await clock(db);
