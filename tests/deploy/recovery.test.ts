@@ -33,7 +33,6 @@ describe.skipIf(!dbUrl)("Deterministic failure and concurrency acceptance — re
   const o=await commands.createOrder(operator,randomUUID(),{skuId:sku,quantity:1});if(reserve)await reserveStock(pool,operator,o.resourceId,randomUUID());return {id:o.resourceId,sku};
  }
  async function job(op:string,kind:string){const row=(await pool.query<{id:string}>("SELECT id FROM jobs WHERE operation_id=$1 AND kind=$2",[op,kind])).rows[0];if(!row)throw Error("Missing job "+kind);return row.id;}
- async function due(id:string){await pool.query("UPDATE jobs SET next_run_at=clock_timestamp() WHERE id=$1 AND state='QUEUED'",[id]);}
  async function reclaim(id:string){await pool.query("UPDATE jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1 AND state='LEASED'",[id]);}
  async function sweep(kind:string){await domain.scheduleSweeps();const j=(await pool.query<{id:string}>("SELECT id FROM jobs WHERE kind=$1",[kind])).rows[0]!;await runner.runOne(j.id);}
  async function checkout(o:{id:string;sku:string}){const out=await commands.startCheckout(operator,o.id,randomUUID());await runner.runOne(out.jobId);const session=[...provider.checkouts.values()].find(v=>v.operationId===out.receipt.operationId)!;expect(session).toBeTruthy();return {...o,op:out.receipt.operationId!,session:session.sessionId};}
