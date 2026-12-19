@@ -81,4 +81,19 @@ describe.skipIf(!url)("real PostgreSQL session security (OIDC exchange simulated
   expect((await send("/api/v1/session",absolute.cookie)).status).toBe(401);
   const disabled=await login();await pool.query("UPDATE users SET active=false WHERE id=$1",[ids.operator]);expect((await send("/api/v1/session",disabled.cookie)).status).toBe(401);
  });
+ it("sets a __Host secure cookie without Domain in the HTTPS-origin configuration",async()=>{
+  const auth=testSessionIdentity(pool,{origin:"https://merchant.example.invalid",sessionSecret:randomUUID()+randomUUID(),secure:true},{
+   async authorize(flow){return "https://accounts.example.invalid/authorize?state="+encodeURIComponent(flow.state);},
+   async exchange(){return null;}
+  });
+  const app=express();app.set("trust proxy",1);app.use(auth.router);
+  const server=app.listen(0,"127.0.0.1");await new Promise<void>((resolve,reject)=>{server.once("listening",resolve);server.once("error",reject);});
+  try{
+   const address=server.address();if(!address||typeof address==="string")throw Error("Missing port");
+   // Emulate the trusted HTTPS terminator using local HTTP; no external TLS or Google calls.
+   const response=await fetch("http://127.0.0.1:"+address.port+"/auth/login",{redirect:"manual",headers:{"x-forwarded-proto":"https"}});
+   expect(response.status).toBe(302);const cookie=response.headers.get("set-cookie")??"";
+   expect(cookie).toMatch(/^__Host-cos\.sid=/);expect(cookie).toMatch(/; Secure/i);expect(cookie).toMatch(/; HttpOnly/i);expect(cookie).toMatch(/; SameSite=Lax/i);expect(cookie).toMatch(/; Path=\//i);expect(cookie).not.toMatch(/; Domain=/i);
+  }finally{await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));auth.close();}
+ });
 });
