@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Id, Currency, PositiveMoney, Reason, Note, Instant, Version } from "./index.js";
+import { Id, Currency, PositiveMoney, Reason, Note, Instant, Version } from "./schemas.js";
 export const ApprovalTerms = z.strictObject({tenantId:Id,orderId:Id,paymentId:Id,refundId:Id,amountMinor:PositiveMoney,currency:Currency,reason:Reason,note:Note,requesterId:Id,policyVersion:Version,expiresAt:Instant});
 export type ApprovalTerms = z.infer<typeof ApprovalTerms>;
 // Canonical array rather than property order; hash UTF-8 bytes with SHA-256 server-side.
