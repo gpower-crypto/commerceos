@@ -33,7 +33,7 @@ describe.skipIf(!url)("real PostgreSQL session security (OIDC exchange simulated
  }
  beforeAll(async()=>{
   await admin.query("CREATE SCHEMA "+schema);
-  for(const file of ["001_orders_stock.sql","002_payments_jobs.sql","003_read_indexes.sql"])await pool.query(await readFile(new URL("../../../packages/db/migrations/"+file,import.meta.url),"utf8"));
+  for(const file of ["001_orders_stock.sql","002_payments_jobs.sql","003_read_indexes.sql","005_membership_lock.sql"])await pool.query(await readFile(new URL("../../../packages/db/migrations/"+file,import.meta.url),"utf8"));
   await pool.query("INSERT INTO tenants VALUES($1,'Northstar')",[ids.tenant]);
   await pool.query("INSERT INTO users(id,issuer,subject,display_name) VALUES($1,$2,'operator','Alex')",[ids.operator,issuer]);
   await pool.query("INSERT INTO memberships VALUES($1,$2,'operator')",[ids.tenant,ids.operator]);
