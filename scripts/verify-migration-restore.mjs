@@ -3,7 +3,7 @@ import {spawnSync} from "node:child_process";
 import {mkdtempSync,rmSync,readFileSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {randomUUID} from "node:crypto";
+import {randomUUID,createHash} from "node:crypto";
 const root=new URL(process.env.TEST_DATABASE_URL??"");
 if(root.pathname!=="/commerceos_test"||!["localhost","127.0.0.1"].includes(root.hostname))throw Error("Disposable local test database required");
 const suffix=randomUUID().replaceAll("-","").slice(0,12),source="cos_migrate_"+suffix,restored="cos_restore_"+suffix;
@@ -13,6 +13,12 @@ function run(cmd,args,env=process.env){const r=spawnSync(cmd,args,{env,encoding:
 const sql=(db,query)=>run("psql",[url(db),"-X","-q","-v","ON_ERROR_STOP=1","-At","-c",query]);
 const migrations=["001_orders_stock.sql","002_payments_jobs.sql","003_read_indexes.sql","004_audit_integrity.sql"];
 const tenant="10000000-0000-4000-8000-000000000001",user="20000000-0000-4000-8000-000000000001",sku="30000000-0000-4000-8000-000000000001",order="40000000-0000-4000-8000-000000000001",payment="50000000-0000-4000-8000-000000000001",refund="60000000-0000-4000-8000-000000000001",op="70000000-0000-4000-8000-000000000001";
+const checkoutOp="70000000-0000-4000-8000-000000000002";
+const expiry="2026-12-19T18:00:00.000Z",returnUrl="http://127.0.0.1:4173/orders/"+order;
+const checkoutIntent={operationId:checkoutOp,tenantId:tenant,orderId:order,skuName:"Field bag",quantity:1,unitPriceMinor:10000,currency:"USD",expiresAt:expiry,paymentMethodConfiguration:"pmc_fixture",successUrl:returnUrl,cancelUrl:returnUrl};
+const hash=(v)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
+const refundHash=hash(["commerceos/stripe/v1","REFUND_SUBMIT",op,"pi_restore",3000,"USD"]);
+const checkoutHash=hash(["commerceos/stripe/v1","CHECKOUT_CREATE",checkoutOp,tenant,order,"Field bag",1,10000,"USD",expiry,"pmc_fixture",returnUrl,returnUrl]);
 try{
  sql("commerceos_test","CREATE DATABASE "+source);sql("commerceos_test","CREATE DATABASE "+restored);
  // Reproduce the previous additive migration state using the same migration runner in a temp directory.
@@ -32,7 +38,8 @@ try{
  INSERT INTO reservations(tenant_id,id,order_id,sku_id,quantity,status,expires_at) VALUES('${tenant}',gen_random_uuid(),'${order}','${sku}',1,'COMMITTED',clock_timestamp());
  INSERT INTO payments(tenant_id,id,order_id,amount_minor,status,account,captured_minor,held_minor,payment_intent_id) VALUES('${tenant}','${payment}','${order}',10000,'SUCCEEDED','fixture',10000,3000,'pi_restore');
  INSERT INTO refunds(tenant_id,id,payment_id,amount_minor,reason,note,status,requester_id,fingerprint,expires_at,account) VALUES('${tenant}','${refund}','${payment}',3000,'OTHER','Restore pending refund','UNKNOWN','${user}','sha256:'||repeat('a',64),clock_timestamp()+interval '24 hours','fixture');
- INSERT INTO operations(tenant_id,id,payment_id,refund_id,kind,state,mutation,params_hash,provider_key,first_possible_submit_at) VALUES('${tenant}','${op}','${payment}','${refund}','REFUND_SUBMIT','UNKNOWN','{"kind":"REFUND_SUBMIT","intent":{"operationId":"${op}","paymentIntentId":"pi_restore","amountMinor":3000,"currency":"USD"}}',repeat('b',64),'cos:restore',clock_timestamp());
+ INSERT INTO operations(tenant_id,id,payment_id,refund_id,kind,state,mutation,params_hash,provider_key,first_possible_submit_at) VALUES('${tenant}','${op}','${payment}','${refund}','REFUND_SUBMIT','UNKNOWN','{"kind":"REFUND_SUBMIT","intent":{"operationId":"${op}","paymentIntentId":"pi_restore","amountMinor":3000,"currency":"USD"}}','${refundHash}','cos:restore',clock_timestamp());
+ INSERT INTO operations(tenant_id,id,payment_id,kind,state,mutation,params_hash,provider_key,first_possible_submit_at) VALUES('${tenant}','${checkoutOp}','${payment}','CHECKOUT_CREATE','SUCCEEDED','${JSON.stringify({kind:"CHECKOUT_CREATE",intent:checkoutIntent})}','${checkoutHash}','cos:checkout:restore',clock_timestamp());
  UPDATE payments SET active_refund_id='${refund}' WHERE id='${payment}';
  INSERT INTO jobs(id,tenant_id,kind,target_id,operation_id,correlation_id,dedupe_key) VALUES(gen_random_uuid(),'${tenant}','REFUND_RECONCILE','${refund}','${op}','restore','restore-job');
  INSERT INTO activity(tenant_id,id,aggregate_type,aggregate_id,type,actor_kind,actor_id,correlation_id,summary,data) VALUES('${tenant}',gen_random_uuid(),'REFUND','${refund}','REFUND_UNKNOWN','WORKER','worker','restore','Unknown outcome','{"from":"SUBMITTING","to":"UNKNOWN","amountMinor":3000,"currency":"USD"}');`);
@@ -52,7 +59,8 @@ try{
  if(sql(source,"SELECT status||':'||total_minor FROM orders WHERE id='"+order+"'")!=="PAID:10000")throw Error("Old schema read incompatible");
  sql(source,"BEGIN; UPDATE orders SET version=version+1 WHERE id='"+order+"'; ROLLBACK;");
  if(sql(source,snapshot)!==before)throw Error("Rollback transaction changed persisted rows");
- console.log("RESTORE_VERIFIED=1; upgrade twice; actual pg_dump/pg_restore separate DB; pending hold/key/job/audit preserved; old-schema SQL read/write smoke; not full previous-binary rollback");
+ console.log("RESTORE_VERIFIED=1; upgrade twice; actual pg_dump/pg_restore separate DB; pending hold/key/job/audit preserved; old-schema SQL read/write smoke");
+ if(process.env.PREVIOUS_RUNTIME_DIR)console.log(run("node",["scripts/verify-previous-runtime.mjs"],{...process.env,DATABASE_URL:url(restored)}));
 }finally{
  for(const name of [restored,source])try{sql("commerceos_test","DROP DATABASE IF EXISTS "+name+" WITH (FORCE)");}catch{console.error("Disposable cleanup failed: "+name);}
  rmSync(temp,{recursive:true,force:true});
