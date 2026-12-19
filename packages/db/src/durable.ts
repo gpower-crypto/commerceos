@@ -155,7 +155,7 @@ export class PgDurable implements WebhookInboxPort,DurableJobPort{
     // No-pay requires expired checkout AND no PI, or a separate canonical canceled PI read.
     if(v.status==="expired"&&!v.paymentIntentId&&!p.payment_intent_id&&hold&&["ACTIVE","CLOSING"].includes(hold.status)){
      await db.query("UPDATE reservations SET status='RELEASED' WHERE tenant_id=$1 AND id=$2",[t,hold.id]);await db.query("UPDATE inventory SET reserved=reserved-$3 WHERE tenant_id=$1 AND sku_id=$2",[t,o.sku_id,hold.quantity]);await db.query("UPDATE payments SET status='CANCELED_NO_PAY' WHERE tenant_id=$1 AND id=$2",[t,p.id]);const reason=hold.close_reason??"EXPIRED";await db.query("UPDATE orders SET status=$3 WHERE tenant_id=$1 AND id=$2",[t,o.id,reason]);await log(db,t,c,o.id,"PAYMENT_NO_PAY",o.status,reason);
-    }else if(v.status==="open"&&hold?.status==="CLOSING"){await closeReservation(db,t,o,hold,{...p,checkout_session_id:v.sessionId,checkout_status:v.status,payment_intent_id:v.paymentIntentId??p.payment_intent_id},"EXPIRED",c.job.correlationId);}else if(v.status!=="open"||v.paymentIntentId){await queueRead(db,t,x,c);}
+    }else if(v.status==="open"&&hold?.status==="CLOSING"){await closeReservation(db,t,o,hold,{...p,checkout_session_id:v.sessionId,checkout_status:v.status,payment_intent_id:v.paymentIntentId??p.payment_intent_id},"EXPIRED",c.job.correlationId);}else if(p.status!=="SUCCEEDED"&&p.status!=="CANCELED_NO_PAY"){await queueRead(db,t,x,c);}
     await touch(db,t,x);if(v.status==="open"&&p.status!=="AWAITING_PAYMENT")await log(db,t,c,o.id,"CHECKOUT_READY",p.status,"AWAITING_PAYMENT");return "APPLIED";
    }
    if(p.payment_intent_id&&p.payment_intent_id!==v.paymentIntentId||!p.payment_intent_id&&v.operationId!==original.id)return freeze(db,t,x,c);
@@ -179,7 +179,7 @@ export class PgDurable implements WebhookInboxPort,DurableJobPort{
   });
  }
  async applyRefundScan(c:JobClaim,ctx:OperationContext,scan:{complete:true;refunds:RefundObservation[]}):Promise<ApplyResult>{
-  if(!scan.complete)return "RECONCILE";const t=ctx.tenantId;
+  if(!scan.complete)return "RECONCILE";const t=ctx.tenantId;if(c.job.tenantId!==null&&(c.job.tenantId!==t||c.job.operationId!==ctx.operationId))return "REVIEW_REQUIRED";
   return tx(this.pool,async db=>{
    const x=await lockContext(db,t,ctx.operationId);if(!x||!await validLease(db,c,true))return "STALE_LEASE";if(Number(x.p.version)!==ctx.revision)return "RECONCILE";
    const stored=(await db.query<{id:string;provider_id:string|null;amount_minor:string;status:string;operation_id:string|null}>("SELECT r.id,r.provider_id,r.amount_minor,r.status,op.id AS operation_id FROM refunds r LEFT JOIN operations op ON op.tenant_id=r.tenant_id AND op.refund_id=r.id WHERE r.tenant_id=$1 AND r.payment_id=$2",[t,x.p.id])).rows;
@@ -193,6 +193,7 @@ export class PgDurable implements WebhookInboxPort,DurableJobPort{
   });
  }
  async recordProviderFailure(c:JobClaim,ctx:OperationContext,f:ProviderFailure):Promise<ApplyResult>{
+  if(c.job.tenantId!==null&&(c.job.tenantId!==ctx.tenantId||c.job.operationId!==ctx.operationId))return "REVIEW_REQUIRED";
   return tx(this.pool,async db=>{
    const x=await lockContext(db,ctx.tenantId,ctx.operationId);if(!x||!await validLease(db,c,true))return "STALE_LEASE";
    if(Number(x.p.version)!==ctx.revision)return "RECONCILE";
