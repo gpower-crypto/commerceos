@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Id, Instant, Version, Job, InboxEvent, Operation, Receipt, Role } from "./schemas.js";
+import { Id, Instant, Version, Job, InboxEvent, Operation, OperationKind, Receipt, Role } from "./schemas.js";
 import { Mutation, ParamsHash, ProviderKey, ProviderObservation, RefundObservation, ProviderFailure, DispatchGrant } from "./provider.js";
 
 export type ActorContext = Readonly<{tenantId:string;actorId:string;roles:readonly z.infer<typeof Role>[];requestId:string}>;
@@ -7,7 +7,7 @@ export const JobClaim = z.strictObject({job:Job,leaseToken:Id,leaseUntil:Instant
 export type JobClaim=z.infer<typeof JobClaim>;
 // The event is already signature-verified by W2; hints alone are NEVER authorization or canonical state.
 // Charge.refunded is a payment-level reconciliation hint (payment_intent from signed charge).
-export const VerifiedEventHint=z.strictObject({event:InboxEvent,checkoutSessionId:z.string().regex(/^cs_/).nullable(),paymentIntentId:z.string().regex(/^pi_/).nullable(),refundId:z.string().regex(/^re_/).nullable(),operationHint:Id.nullable()});
+export const VerifiedEventHint=z.strictObject({event:InboxEvent,checkoutSessionId:z.string().regex(/^cs_/).nullable(),paymentIntentId:z.string().regex(/^pi_/).nullable(),refundId:z.string().regex(/^re_/).nullable(),operationHint:Id.nullable()}).refine(h=>h.event.status==="RECEIVED" && (h.event.eventType.startsWith("checkout.")?h.checkoutSessionId===h.event.objectId:h.event.eventType.startsWith("payment_intent.")?h.paymentIntentId===h.event.objectId:h.event.eventType.startsWith("refund.")?h.refundId===h.event.objectId:h.event.objectId.startsWith("ch_")),{message:"Invalid received event identity"});
 export type VerifiedEventHint=z.infer<typeof VerifiedEventHint>;
 export interface WebhookInboxPort {
  // One DB transaction: insert unique (account,eventId), durable inbox row UUID and INBOX_PROCESS job.
@@ -15,11 +15,11 @@ export interface WebhookInboxPort {
  ingestVerifiedEvent(hint:VerifiedEventHint):Promise<{kind:"STORED"|"DUPLICATE";inboxId:string;jobId:string}>;
 }
 export const OperationContext=z.strictObject({
- tenantId:Id,orderId:Id,paymentId:Id,refundId:Id.nullable(),operationId:Id,
+ tenantId:Id,orderId:Id,paymentId:Id,refundId:Id.nullable(),operationId:Id,kind:OperationKind,checkoutCreateOperationId:Id,
  revision:Version,account:z.string().min(1),reservationExpiresAt:Instant,
  checkoutSessionId:z.string().regex(/^cs_/).nullable(),paymentIntentId:z.string().regex(/^pi_/).nullable(),refundIdAtProvider:z.string().regex(/^re_/).nullable(),
  firstPossibleSubmitAt:Instant.nullable(),mutation:Mutation.nullable(),paramsHash:ParamsHash.nullable(),key:ProviderKey.nullable()
-}).refine(c=>c.mutation===null?(c.paramsHash===null&&c.key===null):(c.mutation.intent.operationId===c.operationId&&c.paramsHash!==null&&c.key!==null),{message:"Inconsistent persisted operation context"});
+}).refine(c=>c.mutation===null?(c.paramsHash===null&&c.key===null):(c.mutation.kind===c.kind&&c.mutation.intent.operationId===c.operationId&&c.paramsHash!==null&&c.key!==null),{message:"Inconsistent persisted operation context"});
 export type OperationContext=z.infer<typeof OperationContext>;
 export type ClaimWork =
  | {kind:"INBOX";hint:VerifiedEventHint}
@@ -33,7 +33,9 @@ export interface DurableJobPort {
  claim(jobId?:string):Promise<JobClaim|null>;
  // Every load/lookup is fenced by claim. Context is persisted server data, never event-supplied tenant.
  loadClaim(claim:JobClaim):Promise<ClaimWork>;
- // Canonical provider read first; null-revision lookup is not a mutation. Local mapping wins;
+ // Resolve known account/object mapping without trusting webhook metadata or financial fields.
+ findMappedOperation(claim:JobClaim,reference:{account:string;kind:"CHECKOUT"|"PAYMENT"|"REFUND";objectId:string}):Promise<LookupResult>;
+ // Canonical provider read first for an unmapped object; null-revision lookup is not a mutation. Local mapping wins;
  // metadata only supplies a candidate, and DB verifies account/object IDs/immutable intent before linking.
  lookupOperation(claim:JobClaim,observation:ProviderObservation):Promise<LookupResult>;
  // Charge.refunded hints are resolved by retrieving the referenced PaymentIntent, not trusting charge totals.
