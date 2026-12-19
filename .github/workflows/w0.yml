@@ -1,7 +1,7 @@
-name: W0 contract checks
+name: W0 contract checks (historical bootstrap only)
+# W0 is a historical bootstrap checkpoint. Integrated acceptance owns all current PR checks.
+# Do not run the whole application from isolated, dependency-incomplete workstream branches.
 on:
-  pull_request:
-    branches: [integration/v1, main]
   push:
     branches: [work/W0-bootstrap]
 concurrency:

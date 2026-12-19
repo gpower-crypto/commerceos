@@ -1,8 +1,8 @@
 # Integrated local candidate
-No paid infrastructure is authorized. The integrated candidate CI locally merges pinned draft branch commits in an ephemeral checkout, without merging or pushing the actual branches. It executes real PostgreSQL/HTTP/worker integration using a deterministic provider simulator and explicitly test-only identity. This does not prove actual Stripe sandbox or Google OIDC behavior.
+No paid infrastructure is authorized. The consolidated review candidate contains all workstreams; CI tests the checked-out revision directly without assembling or pushing branch merges. It executes real PostgreSQL/HTTP/worker integration using a deterministic provider simulator and explicitly test-only identity. This does not prove actual Stripe sandbox or Google OIDC behavior.
 
 ## Local environment after reviewed integration
-Use Node 24.24.0 and pnpm 10.24.0. Clone and check out the reviewed integration candidate (the draft branches are not yet merged). Start local Compose and install frozen dependencies.
+Use Node 24.24.0 and pnpm 10.24.0. Clone and check out the exact reviewed consolidated revision from the acceptance PR (target branch merge remains subject to owner approval). Start local Compose and install frozen dependencies.
 
 ```sh
 docker compose -f compose.sandbox.yaml up -d --wait db
@@ -25,4 +25,4 @@ node .runtime/apps/api/src/server.js --worker
 
 Visit APP_ORIGIN. Stop both processes only when no unresolved external operations exist. Use docker compose -f compose.sandbox.yaml down (without -v); retain the persistent sandbox volume. The separate compose.yaml is disposable and test-only. Never reset a database with unresolved external operations. Until actual sandbox credentials and account configuration are available, the CI simulator is the runnable automated integration evidence. 
 
-For a local image build only: `docker build --build-arg COMMIT_SHA=$(git rev-parse HEAD) -t commerceos:local .` (PowerShell: assign `git rev-parse HEAD` to a variable first). No registry push or cloud resource provisioning. For a bounded scheduler-style local worker invocation use `node .runtime/apps/api/src/server.js --worker-once`. Set COMMERCEOS_MAINTENANCE=1 before starting API to reject new mutations while preserving webhook acceptance and reads. Restore into a separate disposable database, never replace unresolved sandbox data. Check /health/live and /health/ready (schema version 5). Actual deployment/rollback and external identity/provider evidence remain gated.
+For a local image build only: `docker build --build-arg COMMIT_SHA=$(git rev-parse HEAD) -t commerceos:local .` (PowerShell: assign `git rev-parse HEAD` to a variable first). No registry push or cloud resource provisioning. For a bounded scheduler-style local worker invocation use `node .runtime/apps/api/src/server.js --worker-once`. Set COMMERCEOS_MAINTENANCE=1 before starting API to reject new mutations while preserving webhook acceptance and reads. Restore into a separate disposable database, never replace unresolved sandbox data. Check /health/live and /health/ready (schema version 5 with AI disabled; 6 with AI enabled). Actual deployment/rollback and external identity/provider evidence remain gated. Future hosting responsibilities are documented in [future-hosting.md](future-hosting.md); this local architecture is unchanged.

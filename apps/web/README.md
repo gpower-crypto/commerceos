@@ -1,5 +1,5 @@
-# W3 order detail vertical slice
+# CommerceOS web application
 
-Fixture-only working React preview. Not a deployed application; no actual payment, refund, authorization, external Checkout or persistence. All fixture commands explicitly simulate server responses. The preview entry is deliberately separate from the future production entry. Do not serve this fixture preview in the deployed application.
+The default Vite entry (`index.html`, `src/live.tsx`) is the real API-backed operations console, including the optional controlled AI panel. Use the root [README](../../README.md) to start the full local review runtime with simulated external identities/providers and real PostgreSQL. Build from the root with `node scripts/local-build.mjs`.
 
-From the root: pnpm install --frozen-lockfile, then pnpm --filter @commerceos/web exec vite --host 127.0.0.1. Preview at the printed local URL. Build with pnpm --filter @commerceos/web exec vite build, typecheck with pnpm --filter @commerceos/web exec tsc --noEmit -p tsconfig.json. Review the actual working slice with role/scenario controls before extending to remaining screens. Actual API integration, route navigation, audit feed, pending polling, responsive and accessibility verification remain W3 work.
+The historic fixture-only `preview.html` entry is retained for visual reference, not production or acceptance. Do not deploy it. Actual API authorization and financial correctness are tested in the integrated suite; no frontend-simulated transaction is release evidence.

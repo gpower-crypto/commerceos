@@ -1,7 +1,9 @@
-name: Integrated implementation checks
+name: Integrated local acceptance
 on:
+  pull_request:
+    branches: [integration/v1, main]
   push:
-    branches: [work/W4-delivery]
+    branches: [integration/v1, main]
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,15 +32,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Assemble exact unmerged candidate commits locally (never push)
+      - name: Record exact checked-out source revision (no branch assembly)
         run: |
           git config user.email integration-ci@example.invalid
           git config user.name integration-ci
-          git merge --no-edit 2e8a108688cdc84b4b20cb63cc4d837382117c26
-          git merge --no-edit 5a05f3d33ff376a43b6da5f16768a4cb4cc000f5
-          git merge --no-edit 4e39b5f36fec2f3f14648299493e425534499aea
-          git merge --no-edit 590909ca001e2fd8777f2cc5bcd78a1287179d26
-          git log -6 --oneline
+          git log -1 --format='SOURCE_REVISION=%H TREE=%T'
+          git status --porcelain
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
@@ -50,6 +49,8 @@ jobs:
       - run: pnpm --filter @commerceos/worker exec tsc --noEmit -p tsconfig.json
       - run: pnpm --filter @commerceos/web exec tsc --noEmit -p tsconfig.json
       - run: pnpm build
+      - name: Verify compiled shared package from actual downstream workspace
+        run: pnpm --filter @commerceos/api exec node --input-type=module -e 'import { OrderDetail, routes, DispatchGrant, OperationContext, VerifiedEventHint } from "@commerceos/contracts"; if (!OrderDetail || !routes.checkout || !DispatchGrant || !OperationContext || !VerifiedEventHint) process.exit(1)'
       - id: runtime
         run: node scripts/local-build.mjs
       - run: node --check apps/api/scripts/identify-google.mjs && node --check packages/db/scripts/setup-runtime-role.mjs && node --check scripts/assemble-review.mjs

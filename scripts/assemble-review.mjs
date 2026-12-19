@@ -1,11 +1,7 @@
-// Assemble only a local detached candidate. Never push or mutate remote branches.
+// Compatibility command for earlier handoffs. The consolidated checkout needs no merges.
 import {spawnSync} from "node:child_process";
-import {readFileSync} from "node:fs";
-function git(args){const r=spawnSync("git",args,{encoding:"utf8"});if(r.status!==0)throw Error("git "+args[0]+" failed: "+r.stderr);return r.stdout.trim();}
-if(git(["status","--porcelain"]))throw Error("Use a clean checkout");
-const workflow=readFileSync(".github/workflows/workstream-checkpoints.yml","utf8");
-const assembly=workflow.split("Build previous verified application")[0];
-const pins=[...assembly.matchAll(/^\s+git merge --no-edit ([0-9a-f]{40})$/gm)].map(m=>m[1]);
-if(pins.length!==4)throw Error("Expected exact W1-W3 and W6 pins");
-git(["switch","--detach"]);for(const sha of pins){git(["-c","user.name=Local review","-c","user.email=local-review@example.invalid","merge","--no-edit",sha]);}
-console.log("Local candidate assembled: "+git(["rev-parse","HEAD"])+". Do not push this checkout.");
+import {existsSync} from "node:fs";
+const required=["apps/api/src/server.ts","apps/api/src/review-local.ts","apps/worker/src/runner.ts","apps/web/src/live.tsx","apps/web/src/ai-panel.tsx","packages/db/migrations/006_ai_proposals.sql"];
+if(required.some(p=>!existsSync(p)))throw Error("Incomplete checkout: use review/local-acceptance or an owner-approved descendant.");
+const r=spawnSync("git",["rev-parse","HEAD"],{encoding:"utf8"});if(r.status!==0)throw Error("Cannot determine source revision");
+console.log("Consolidated source "+r.stdout.trim()+"; no assembly or branch changes needed.");
