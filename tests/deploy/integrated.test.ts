@@ -1,6 +1,9 @@
 import { afterAll,beforeAll,describe,expect,it } from "vitest";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile,mkdir } from "node:fs/promises";
+import { resolve } from "node:path";
+import { chromium } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
 import type { Server } from "node:http";
 import { createPool } from "../../packages/db/src/pool.js";
 import { CommerceCommands } from "../../packages/db/src/commerce.js";
@@ -20,7 +23,7 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
  let server:Server,base:string;
  let checkout:CheckoutObservation|null=null,payment:PaymentObservation|null=null;
  const refunds:RefundObservation[]=[];
- let refundCalls=0,loseRefundResponse=false;
+ let refundCalls=0,loseRefundResponse=false,orderIdForBrowser:string;
  const simulator:StripePort={
   async createCheckout(i,p){checkout=Checkout.parse({account,livemode:false,observedAt:new Date().toISOString(),expectedRevision:p.expectedRevision,kind:"CHECKOUT",sessionId:"cs_test_integrated",paymentIntentId:null,operationId:i.operationId,amountMinor:i.quantity*i.unitPriceMinor,currency:"USD",status:"open",url:"https://checkout.stripe.com/c/pay/cs_test_integrated"});return {kind:"OBSERVED",value:checkout};},
   async expireCheckout(){return {kind:"AMBIGUOUS",code:"NOT_IN_THIS_SCENARIO"};},
@@ -50,14 +53,14 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
   await pool.query("INSERT INTO catalog_skus(tenant_id,id,code,name,unit_price_minor) VALUES($1,$2,'BAG-01','Field bag',10000)",[ids.tenant,ids.sku]);
   await pool.query("INSERT INTO inventory(tenant_id,sku_id,on_hand) VALUES($1,$2,1)",[ids.tenant,ids.sku]);
   process.env.COMMERCEOS_TEST_AUTH="1";
-  const app=createApp({origin,identity:testIdentity(new Set([ids.operator,ids.finance,ids.viewer,ids.foreignUser]),secret),commands,reads,immediateCheckout:async jobId=>{await runner.runOne(jobId);}});
-  server=app.listen(0,"127.0.0.1");await new Promise<void>((resolve,reject)=>{server.once("listening",resolve);server.once("error",reject);});
+  const app=createApp({origin,staticDir:resolve("apps/web/dist"),identity:testIdentity(new Set([ids.operator,ids.finance,ids.viewer,ids.foreignUser]),secret),commands,reads,immediateCheckout:async jobId=>{await runner.runOne(jobId,true);}});
+  server=app.listen(4173,"127.0.0.1");await new Promise<void>((resolve,reject)=>{server.once("listening",resolve);server.once("error",reject);});
   const address=server.address();if(!address||typeof address==="string")throw Error("No port");base="http://127.0.0.1:"+address.port;
   for(const u of [ids.operator,ids.finance,ids.viewer,ids.foreignUser])token.set(u,Session.parse((await request(u,"/api/v1/session")).body).csrfToken);
  });
  afterAll(async()=>{if(server)await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));await pool.end();await admin.query("DROP SCHEMA IF EXISTS "+schema+" CASCADE");await admin.end();delete process.env.COMMERCEOS_TEST_AUTH;});
  it("creates, reserves, checks out, confirms payment, independently approves and reconciles a lost refund response",async()=>{
-  const created=await request(ids.operator,prefix+"/orders","POST",{skuId:ids.sku,quantity:1});expect(created.status).toBe(201);const orderId=Receipt.parse(created.body).resourceId;
+  const created=await request(ids.operator,prefix+"/orders","POST",{skuId:ids.sku,quantity:1});expect(created.status).toBe(201);const orderId=Receipt.parse(created.body).resourceId;orderIdForBrowser=orderId;
   expect((await request(ids.foreignUser,prefix+"/orders/"+orderId)).status).toBe(404);
   expect((await request(ids.viewer,prefix+"/orders/"+orderId+"/reserve","POST",{})).status).toBe(403);
   expect((await request(ids.operator,prefix+"/orders/"+orderId+"/reserve","POST",{})).status).toBe(200);
@@ -80,5 +83,63 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
   expect(refundCalls).toBe(1);
   expect((await pool.query("SELECT on_hand,reserved,committed_lifetime FROM inventory")).rows).toEqual([{on_hand:"0",reserved:"0",committed_lifetime:"1"}]);
   expect((await request(ids.operator,prefix+"/orders/"+orderId+"/activity")).status).toBe(200);
+ },30000);
+ it("renders persisted order and submits and rejects a real API refund from two browser roles",async()=>{
+  const browser=await chromium.launch();
+  const operator=await browser.newContext({extraHTTPHeaders:headers(ids.operator),viewport:{width:1440,height:1000}});
+  const finance=await browser.newContext({extraHTTPHeaders:headers(ids.finance),viewport:{width:1440,height:1000}});
+  try{
+   const page=await operator.newPage();await page.goto(base);
+   await page.getByRole("heading",{name:"Orders",exact:true}).waitFor();
+   const data=await detail(ids.operator,orderIdForBrowser);await page.getByRole("button",{name:new RegExp(data.number)}).click();
+   await page.getByRole("heading",{name:data.number,exact:true}).waitFor();
+   await page.getByRole("button",{name:"Request refund",exact:true}).click();
+   const dialog=page.getByRole("dialog");
+   await dialog.getByLabel("Amount (USD)").fill("10.00");await dialog.getByLabel("Explanation").fill("Browser refund request");
+   await dialog.getByRole("button",{name:"Send request"}).click();
+   await page.getByRole("status").filter({hasText:"Refund request accepted"}).waitFor();
+   const held=await detail(ids.operator,orderIdForBrowser);expect(held.payment?.heldMinor).toBe(1000);
+   const fp=await finance.newPage();await fp.goto(base);
+   await fp.getByRole("button",{name:"Refund approvals"}).click();
+   const request=fp.locator("article.refund").filter({hasText:"Browser refund request"});
+   await request.getByRole("button",{name:"Reject",exact:true}).click();
+   await fp.getByRole("dialog").getByLabel("Rejection explanation").fill("Not approved for this test");
+   await fp.getByRole("dialog").getByRole("button",{name:"Reject request"}).click();
+   await fp.getByRole("status").filter({hasText:"Rejection recorded"}).waitFor();
+   expect((await detail(ids.operator,orderIdForBrowser)).payment?.heldMinor).toBe(0);
+   await page.getByRole("button",{name:"Refresh order"}).click();
+   await page.getByText("Finance rejected the request.").waitFor();
+   await mkdir("test-results/integrated",{recursive:true});
+   await page.screenshot({path:"test-results/integrated/order-detail-desktop.png",fullPage:true});
+   const scan=await new AxeBuilder({page}).withTags(["wcag2a","wcag2aa","wcag21a","wcag21aa"]).analyze();
+   expect(scan.violations.map(v=>v.id)).toEqual([]);
+   await page.setViewportSize({width:320,height:720});
+   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+   await page.screenshot({path:"test-results/integrated/order-detail-mobile.png",fullPage:true});
+  }finally{await operator.close();await finance.close();await browser.close();}
+ },60000);
+ it("serializes competing refund capacity and rejects stale or revoked dispatch",async()=>{
+  const body={amountMinor:4000,reason:"OTHER",note:"Competing request"};
+  const rs=await Promise.all([request(ids.operator,prefix+"/orders/"+orderIdForBrowser+"/refunds","POST",body),request(ids.operator,prefix+"/orders/"+orderIdForBrowser+"/refunds","POST",body)]);
+  expect(rs.map(r=>r.status).sort()).toEqual([201,409]);
+  const winner=Receipt.parse(rs.find(r=>r.status===201)!.body).resourceId;
+  const view=await detail(ids.finance,orderIdForBrowser),f=view.refunds.find(x=>x.id===winner)!.approvalFingerprint;
+  expect((await request(ids.finance,prefix+"/refunds/"+winner+"/approve","POST",{fingerprint:"sha256:"+"0".repeat(64)})).status).toBe(409);
+  const approval=await request(ids.finance,prefix+"/refunds/"+winner+"/approve","POST",{fingerprint:f});expect(approval.status).toBe(202);
+  const operation=Receipt.parse(approval.body).operationId!;
+  const job=(await pool.query<{id:string}>("SELECT id FROM jobs WHERE operation_id=$1 AND kind='REFUND_SUBMIT'",[operation])).rows[0]!;
+  const c=await domain.claim(job.id);expect(c).not.toBeNull();
+  await pool.query("UPDATE jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",[job.id]);
+  const fresh=await domain.claim(job.id);expect(fresh?.leaseToken).not.toBe(c?.leaseToken);
+  const ctx=await domain.loadClaim(fresh!);if(ctx.kind!=="OPERATION")throw Error("No context");
+  expect(await domain.authorizeDispatch(c!,operation,ctx.context.paramsHash!,10000)).toBeNull();
+  expect(await domain.finish(c!,{kind:"DONE"})).toBe(false);
+  await pool.query("DELETE FROM memberships WHERE tenant_id=$1 AND user_id=$2 AND role='finance'",[ids.tenant,ids.finance]);
+  expect(await domain.authorizeDispatch(fresh!,operation,ctx.context.paramsHash!,10000)).toBeNull();
+  expect((await detail(ids.operator,orderIdForBrowser)).payment?.heldMinor).toBe(0);
+  expect((await detail(ids.operator,orderIdForBrowser)).refunds.find(r=>r.id===winner)?.status).toBe("CANCELED");
+  expect(refundCalls).toBe(1);
+  await domain.finish(fresh!,{kind:"DONE"});
+  await pool.query("INSERT INTO memberships VALUES($1,$2,'finance')",[ids.tenant,ids.finance]);
  },30000);
 });
