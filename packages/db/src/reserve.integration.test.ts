@@ -36,4 +36,27 @@ describe.skipIf(!url)("real PostgreSQL stock reservation — initial W1 slice",(
   await expect(reserveStock(pool,{...actor,actorId:ids.finance},ids.order,randomUUID())).rejects.toMatchObject({code:"FORBIDDEN"});
   await expect(reserveStock(pool,{...actor,tenantId:ids.foreignTenant},ids.order,randomUUID())).rejects.toMatchObject({code:"NOT_FOUND"});
  });
+ it("repeats a real locked last-unit race 25 times",async()=>{
+  for(let round=0;round<25;round++){
+   const sku=randomUUID(),first=randomUUID(),second=randomUUID();
+   await pool.query("INSERT INTO catalog_skus(tenant_id,id,code,name,unit_price_minor) VALUES($1,$2,$3,'Race item',10000)",[ids.tenant,sku,"RACE-"+round]);
+   await pool.query("INSERT INTO inventory(tenant_id,sku_id,on_hand) VALUES($1,$2,1)",[ids.tenant,sku]);
+   await pool.query("INSERT INTO orders(tenant_id,id,number,sku_id,quantity,unit_price_minor) VALUES($1,$2,$5,$4,1,10000),($1,$3,$6,$4,1,10000)",[ids.tenant,first,second,sku,"RACE-A-"+round,"RACE-B-"+round]);
+   const barrier=await pool.connect();let results:Promise<PromiseSettledResult<Awaited<ReturnType<typeof reserveStock>>>[]>|undefined;
+   try{
+    await barrier.query("BEGIN");await barrier.query("SELECT sku_id FROM inventory WHERE tenant_id=$1 AND sku_id=$2 FOR UPDATE",[ids.tenant,sku]);
+    results=Promise.allSettled([reserveStock(pool,actor,first,randomUUID()),reserveStock(pool,actor,second,randomUUID())]);
+    // Both actual PostgreSQL transactions must reach the blocked inventory row before release.
+    let waiting=0;for(let attempt=0;attempt<100;attempt++){
+     waiting=Number((await barrier.query("SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'SELECT on_hand,reserved,review_required FROM inventory%'")).rows[0]?.n??0);
+     if(waiting>=2)break;await new Promise(resolve=>setTimeout(resolve,10));
+    }
+    expect(waiting).toBeGreaterThanOrEqual(2);
+   }finally{await barrier.query("ROLLBACK");barrier.release();}
+   const out=await results!;expect(out.filter(x=>x.status==="fulfilled")).toHaveLength(1);
+   expect(out.find(x=>x.status==="rejected")?.reason).toMatchObject({code:"STOCK_CONFLICT"});
+   const invariant=(await pool.query("SELECT i.on_hand,i.reserved,COALESCE(sum(r.quantity) FILTER (WHERE r.status IN ('ACTIVE','CLOSING')),0)::bigint AS held FROM inventory i LEFT JOIN reservations r ON r.tenant_id=i.tenant_id AND r.sku_id=i.sku_id WHERE i.tenant_id=$1 AND i.sku_id=$2 GROUP BY i.on_hand,i.reserved",[ids.tenant,sku])).rows[0];
+   expect(invariant).toEqual({on_hand:"1",reserved:"1",held:"1"});
+  }
+ },60000);
 });
