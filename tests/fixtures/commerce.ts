@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { OrderDetail, Inventory, RefundSummary, InboxEvent, Job, Receipt, Session, ApiError, ProviderObservation, canonicalApproval } from "../../packages/contracts/src/index.js";
+import { OrderDetail, Inventory, RefundSummary, InboxEvent, Job, Receipt, Session, ApiError, ProviderObservation } from "../../packages/contracts/src/index.js";
 export const ids = {
  tenant:"10000000-0000-4000-8000-000000000001", foreignTenant:"10000000-0000-4000-8000-000000000002",
  operator:"20000000-0000-4000-8000-000000000001", finance:"20000000-0000-4000-8000-000000000002", viewer:"20000000-0000-4000-8000-000000000003", foreignUser:"20000000-0000-4000-8000-000000000004",
@@ -10,7 +9,8 @@ export const ids = {
 export const now="2026-12-19T10:00:00Z", holdExpiry="2026-12-19T10:30:00Z", approvalExpiry="2026-12-20T10:00:00Z";
 export const seed = {tenants:[{id:ids.tenant,name:"Northstar Supply"},{id:ids.foreignTenant,name:"Cedar"}],users:[{id:ids.operator,tenantId:ids.tenant,role:"operator",name:"Alex"},{id:ids.finance,tenantId:ids.tenant,role:"finance",name:"Sam"},{id:ids.viewer,tenantId:ids.tenant,role:"viewer",name:"Taylor"},{id:ids.foreignUser,tenantId:ids.foreignTenant,role:"operator",name:"Jordan"}],catalog:{id:ids.sku,tenantId:ids.tenant,code:"BAG-01",name:"Field bag",unitPriceMinor:10000,currency:"USD",onHand:1},draftOrders:[{id:ids.order,quantity:1},{id:ids.competingOrder,quantity:1}]} as const;
 export const approvalTerms={tenantId:ids.tenant,orderId:ids.order,paymentId:ids.payment,refundId:ids.refund,amountMinor:3000,currency:"USD",reason:"PRICING_CORRECTION",note:"Price adjustment",requesterId:ids.operator,policyVersion:1,expiresAt:approvalExpiry} as const;
-export const fingerprint="sha256:"+createHash("sha256").update(canonicalApproval(approvalTerms),"utf8").digest("hex");
+// Fixed vector independently computed from normalized canonical terms; browser-safe fixture.
+export const fingerprint="sha256:2b52c32b4eb462e9821261b0ae235046061c779fbe02fd6e10adff2685d1e6c7";
 const attention={code:"REFUND_UNKNOWN",message:"Checking whether Stripe received the refund.",since:now};
 const baseRefund={id:ids.refund,amountMinor:3000,currency:"USD",reason:"PRICING_CORRECTION",note:"Price adjustment",requester:{id:ids.operator,name:"Alex"},approver:null,approvalFingerprint:null,expiresAt:approvalExpiry,operationId:null,providerReference:null,lastCheckedAt:null,nextCheckAt:null,attention:null} as const;
 const baseOrder={id:ids.order,number:"CO-1041",version:1,status:"DRAFT",sku:{id:ids.sku,code:"BAG-01",name:"Field bag"},quantity:1,unitPriceMinor:10000,totalMinor:10000,currency:"USD",reservation:null,payment:null,refunds:[],capabilities:{reserve:true,cancel:true,startCheckout:false,requestRefund:false,reconcile:false},attention:null,updatedAt:now} as const;
