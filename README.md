@@ -41,4 +41,4 @@ Follow [integrated local runtime](docs/runbook/integrated-local.md) and [Stripe/
 
 ## Design and evidence
 
-[Approved review](docs/review.md) · [Contracts](docs/contracts/v1.md) · [Work orders](docs/work-orders.md) · [Acceptance gates](docs/acceptance.md) · [AGENTS.md](AGENTS.md). Current integrated CI evidence and limitations are recorded on draft PRs #8–#11. No release acceptance is inferred from simulator results.
+[Approved review](docs/review.md) · [Contracts](docs/contracts/v1.md) · [Work orders](docs/work-orders.md) · [Acceptance gates](docs/acceptance.md) · [AGENTS.md](AGENTS.md). Current [verified local evidence and remaining gates](docs/evidence/local-implementation.md) and draft PRs #8–#11 and #13 record exact commits, results and limitations. No release acceptance is inferred from simulator results.

@@ -37,7 +37,7 @@ jobs:
           git merge --no-edit 2e8a108688cdc84b4b20cb63cc4d837382117c26
           git merge --no-edit 5a05f3d33ff376a43b6da5f16768a4cb4cc000f5
           git merge --no-edit 4e39b5f36fec2f3f14648299493e425534499aea
-          git merge --no-edit 49f75bf0e45ab14734ec7589f98897958477574c
+          git merge --no-edit 590909ca001e2fd8777f2cc5bcd78a1287179d26
           git log -6 --oneline
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -92,6 +92,7 @@ jobs:
           docker image inspect commerceos:ci --format 'IMAGE_ID={{.Id}} USER={{.Config.User}}'
           docker run --rm --entrypoint node commerceos:ci --version
           docker run --rm --entrypoint sh commerceos:ci -c 'test -f .runtime/apps/api/src/server.js && test ! -f .runtime/apps/api/src/review-local.js && test ! -f .runtime/apps/worker/src/test-provider.js'
+      - run: node --check scripts/eval-controlled-model.mjs && node scripts/eval-controlled-model.mjs
       - run: node scripts/scan-secrets.mjs
       - run: pnpm audit --audit-level moderate
       - run: git diff --exit-code -- pnpm-lock.yaml
