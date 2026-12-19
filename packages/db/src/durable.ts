@@ -88,7 +88,14 @@ export class PgDurable implements WebhookInboxPort,DurableJobPort{
    const row=rows.rows[0]!,ctx=await readContext(db,row.tenant_id,row.id);if(!ctx||!ctx.mutation||!ctx.firstPossibleSubmitAt)return {kind:"UNMAPPED"};
    const m=ctx.mutation;
    const match=v.kind==="REFUND"?m.kind==="REFUND_SUBMIT"&&m.intent.amountMinor===v.amountMinor&&m.intent.paymentIntentId===v.paymentIntentId&&(!ctx.refundIdAtProvider||ctx.refundIdAtProvider===v.refundId):m.kind==="CHECKOUT_CREATE"&&m.intent.unitPriceMinor*m.intent.quantity===v.amountMinor&&(v.kind==="CHECKOUT"?(!ctx.checkoutSessionId||ctx.checkoutSessionId===v.sessionId)&&(!ctx.paymentIntentId||ctx.paymentIntentId===v.paymentIntentId):!ctx.paymentIntentId||ctx.paymentIntentId===v.paymentIntentId);
-   return match?{kind:"FOUND",context:ctx}:{kind:"MISMATCH"};
+   if(match)return {kind:"FOUND",context:ctx};
+   // Canonical metadata points to one known, possibly submitted operation, but terms differ.
+   // Preserve balances and freeze that known aggregate before quarantining the inbox hint.
+   if(c.job.kind==="INBOX_PROCESS"){
+    const x=await lockContext(db,row.tenant_id,row.id);
+    if(x&&x.p.account===v.account&&x.op.first_possible_submit_at&&await validLease(db,c,true))await freeze(db,row.tenant_id,x,c);
+   }
+   return {kind:"MISMATCH"};
   });
  }
  async authorizeDispatch(c:JobClaim,id:string,hash:string,timeoutMs:number):Promise<DispatchGrant|null>{
