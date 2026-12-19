@@ -10,7 +10,7 @@ import {DomainError} from "../../../packages/domain/src/errors.js";
 
 export type Identity={userId:string;csrfToken:string};
 export type IdentityProvider={resolve(req:Request):Promise<Identity|null>;logout(req:Request,res:Response):Promise<void>};
-export type AppConfig={origin:string;identity:IdentityProvider;commands:CommerceCommands;reads:CommerceReads;immediateCheckout?:(jobId:string)=>Promise<void>;webhook?:(raw:Buffer,signature:string)=>Promise<{status:200|400|503}>};
+export type AppConfig={origin:string;staticDir?:string;identity:IdentityProvider;commands:CommerceCommands;reads:CommerceReads;immediateCheckout?:(jobId:string)=>Promise<void>;webhook?:(raw:Buffer,signature:string)=>Promise<{status:200|400|503}>};
 function secureEqual(a:string,b:string){const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y);}
 export function createApp(config:AppConfig){
  const app=express();app.disable("x-powered-by");
@@ -36,7 +36,7 @@ export function createApp(config:AppConfig){
  app.get(p+"/operations/:id",async(req,res)=>{const op=await config.reads.getOperation(await actor(req,res),id(req));if(!op)throw new DomainError("NOT_FOUND");res.json(op);});
  app.post(p+"/orders",async(req,res)=>{const a=await mutation(req,res),out=await config.commands.createOrder(a.actor,a.key,req.body);res.location(p.replace(":tenantId",a.actor.tenantId)+"/orders/"+out.resourceId).status(201).json(out);});
  app.post(p+"/orders/:id/reserve",async(req,res)=>{const a=await mutation(req,res);res.json(await reserveStock(config.commands.pool,a.actor,id(req),a.key,VersionedCommand.parse(req.body).expectedVersion));});
- app.post(p+"/orders/:id/cancel",async(req,res)=>{const a=await mutation(req,res);res.json(await config.commands.cancel(a.actor,id(req),a.key,VersionedCommand.parse(req.body).expectedVersion));});
+ app.post(p+"/orders/:id/cancel",async(req,res)=>{const a=await mutation(req,res);const out=await config.commands.cancel(a.actor,id(req),a.key,VersionedCommand.parse(req.body).expectedVersion);res.status(out.operationId?202:200).json(out);});
  app.post(p+"/orders/:id/checkout",async(req,res)=>{const a=await mutation(req,res);const out=await config.commands.startCheckout(a.actor,id(req),a.key,VersionedCommand.parse(req.body).expectedVersion);
   // Optional bounded shared runner; caller must await and leave durable job for recovery on failure.
   if(config.immediateCheckout)try{await config.immediateCheckout(out.jobId);}catch{/* durable receipt still valid */}
@@ -46,6 +46,7 @@ export function createApp(config:AppConfig){
  for(const decision of ["approve","reject","withdraw"] as const)app.post(p+"/refunds/:id/"+decision,async(req,res)=>{const a=await mutation(req,res);res.status(decision==="approve"?202:200).json(await config.commands.decideRefund(a.actor,id(req),a.key,decision,req.body));});
  app.post(p+"/orders/:id/reconcile",async(req,res)=>{const a=await mutation(req,res);res.status(202).json(await config.commands.requestReconciliation(a.actor,id(req),a.key));});
  app.use("/api",(_req,res)=>res.status(404).json({error:{code:"NOT_FOUND",message:"Resource not found",requestId:String(res.getHeader("X-Request-Id")),retryable:false}}));
+ if(config.staticDir){const directory=config.staticDir;app.use(express.static(directory,{index:"index.html",dotfiles:"deny"}));app.get("/orders/:id",(_req,res)=>res.sendFile("index.html",{root:directory}));}
  app.use((err:unknown,_req:Request,res:Response,_next:NextFunction)=>{
   const bad=err instanceof Error&&err.name==="ZodError",json=err instanceof SyntaxError;
   const code=err instanceof DomainError?err.code:bad?"VALIDATION_ERROR":json?"MALFORMED_JSON":"INTERNAL_ERROR";
