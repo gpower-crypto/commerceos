@@ -69,9 +69,9 @@ export async function verifySandboxConfiguration(stripe:Stripe,expectedAccount:s
  if(account.id!==expectedAccount)throw Error("Stripe account mismatch");
  const config=await stripe.paymentMethodConfigurations.retrieve(configurationId);
  const data=config as unknown as Record<string,unknown>;
- if(data.id!==configurationId||data.active!==true)throw Error("Inactive or mismatched payment-method configuration");
+ if(data.id!==configurationId||data.active!==true||data.livemode!==false)throw Error("Inactive or mismatched payment-method configuration");
  const methods=Object.entries(data).filter(([,v])=>v!==null&&typeof v==="object"&&"display_preference" in v);
- const enabled=methods.filter(([,v])=>{const m=v as {available?:boolean;display_preference?:{value?:string}};return m.available===true&&m.display_preference?.value==="on";}).map(([k])=>k);
- if(enabled.length!==1||enabled[0]!=="card")throw Error("Payment method configuration must enable card only");
+ const enabled=methods.filter(([,v])=>{const m=v as {available?:boolean;display_preference?:{value?:string}};return m.display_preference?.value==="on";}).map(([k])=>k);
+ if(enabled.length!==1||enabled[0]!=="card"||(data.card as {available?:boolean}|undefined)?.available!==true)throw Error("Payment method configuration must enable card only");
  return {account:account.id,configurationId};
 }
