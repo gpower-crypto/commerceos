@@ -253,7 +253,7 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
   const counts=(await pool.query("SELECT tenant_id,status,count(*)::int AS n FROM orders WHERE number LIKE 'PERF-%' GROUP BY tenant_id,status ORDER BY tenant_id,status")).rows;
   console.log("PERF_MIXED_COUNTS="+JSON.stringify(counts));
   const id=(await pool.query<{id:string}>("SELECT id FROM orders WHERE tenant_id=$1 AND number LIKE 'PERF-%' AND status='PAID' LIMIT 1",[ids.tenant])).rows[0]!.id;
-  for(const [name,path] of [["orders",prefix+"/orders?search=PERF&limit=25"],["detail",prefix+"/orders/"+id],["inventory",prefix+"/inventory?search=PERF&limit=25"]]){
+  for(const [name,path] of [["orders",prefix+"/orders?search=PERF&limit=25"],["detail",prefix+"/orders/"+id],["inventory",prefix+"/inventory?search=PERF&limit=25"]] as const){
    const times:number[]=[];await request(ids.operator,path);
    for(let batch=0;batch<20;batch++)await Promise.all(Array.from({length:5},async(_,i)=>{const start=performance.now(),r=await request(i%2?ids.finance:ids.operator,path);times.push(performance.now()-start);expect(r.status).toBe(200);}));
    times.sort((a,b)=>a-b);const p95=times[Math.ceil(times.length*.95)-1]!;
