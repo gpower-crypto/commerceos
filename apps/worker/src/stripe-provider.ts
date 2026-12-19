@@ -10,23 +10,28 @@ const mismatch={kind:"MISMATCH",code:"INVALID_PROVIDER_OBSERVATION"} as const;
 const ambiguous={kind:"AMBIGUOUS",code:"PROVIDER_REQUEST_UNCONFIRMED"} as const;
 type Schema<T>={safeParse(input:unknown):{success:true;data:T}|{success:false}};
 function checked<T>(schema:Schema<T>,input:unknown):ProviderResult<T>{const p=schema.safeParse(input);return p.success?{kind:"OBSERVED",value:p.data}:mismatch;}
+const sandboxClients=new WeakSet<Stripe>();
 export function sandboxStripe(secret:string):Stripe{
  if(!secret.startsWith("sk_test_")&&!secret.startsWith("rk_test_"))throw new Error("Only sandbox Stripe keys are allowed");
- return new Stripe(secret,{apiVersion:STRIPE_API_VERSION,maxNetworkRetries:0,timeout:10000});
+ const client=new Stripe(secret,{apiVersion:STRIPE_API_VERSION,maxNetworkRetries:0,timeout:10000});sandboxClients.add(client);return client;
 }
 export class StripeAdapter implements StripePort{
- constructor(private readonly stripe:Stripe,private readonly account:string){}
+ constructor(private readonly stripe:Stripe,private readonly account:string,private readonly cardOnlyConfiguration:string){
+  if(!sandboxClients.has(stripe))throw new Error("Expected sandbox client");
+  if(!/^pmc_[A-Za-z0-9_]+$/.test(cardOnlyConfiguration))throw new Error("Verified card-only payment method configuration required");
+ }
  private base(livemode:boolean,revision:number|null){return {account:this.account,livemode,expectedRevision:revision,observedAt:new Date().toISOString()};}
  private checkout(s:Stripe.Checkout.Session,revision:number|null){return checked(CheckoutObservation,{...this.base(s.livemode,revision),kind:"CHECKOUT",sessionId:s.id,paymentIntentId:objectId(s.payment_intent),operationId:operationId(s.metadata?.operationId),amountMinor:s.amount_total,currency:s.currency?.toUpperCase(),status:s.status,url:s.url});}
  private payment(p:Stripe.PaymentIntent,revision:number|null){return checked(PaymentObservation,{...this.base(p.livemode,revision),kind:"PAYMENT",paymentIntentId:p.id,operationId:operationId(p.metadata.operationId),amountMinor:p.amount,amountReceivedMinor:p.amount_received,currency:p.currency.toUpperCase(),status:p.status});}
- private refund(r:Stripe.Refund,revision:number|null){return checked(RefundObservation,{...this.base(r.livemode,revision),kind:"REFUND",refundId:r.id,paymentIntentId:objectId(r.payment_intent),operationId:operationId(r.metadata?.operationId),amountMinor:r.amount,currency:r.currency.toUpperCase(),status:r.status});}
+ // Refund objects in this API have no livemode field; client is sandbox-only, and domain validates canonical payment/account mapping.
+ private refund(r:Stripe.Refund,revision:number|null){return checked(RefundObservation,{...this.base(false,revision),kind:"REFUND",refundId:r.id,paymentIntentId:objectId(r.payment_intent),operationId:operationId(r.metadata?.operationId),amountMinor:r.amount,currency:r.currency.toUpperCase(),status:r.status});}
  private async attempt<T>(fn:()=>Promise<ProviderResult<T>>):Promise<ProviderResult<T>>{try{return await fn();}catch{return ambiguous;}}
  // Defense in depth: this only checks local permit fields; runner must obtain fresh DB grant.
  private valid(mutation:Mutation,permit:DispatchPermit){const hash=createHash("sha256").update(canonicalMutation(mutation)).digest("hex");return canDispatch({grant:{mutation,permit},jobId:permit.jobId,leaseToken:permit.leaseToken,computedParamsHash:hash,wallNowMs:Date.now(),elapsedSinceAuthorizationStartMs:0});}
  private options(p:DispatchPermit):Stripe.RequestOptions{return {idempotencyKey:p.key,timeout:p.timeoutMs,maxNetworkRetries:0};}
  async createCheckout(intent:CheckoutIntent,permit:DispatchPermit){
   if(!this.valid({kind:"CHECKOUT_CREATE",intent},permit))return {kind:"AMBIGUOUS",code:"DISPATCH_DENIED"} as const;
-  return this.attempt(async()=>this.checkout(await this.stripe.checkout.sessions.create({mode:"payment",payment_method_types:["card"],line_items:[{quantity:intent.quantity,price_data:{currency:"usd",unit_amount:intent.unitPriceMinor,product_data:{name:intent.skuName}}}],expires_at:Math.floor(Date.parse(intent.expiresAt)/1000),success_url:intent.successUrl,cancel_url:intent.cancelUrl,metadata:{operationId:intent.operationId,tenantId:intent.tenantId,orderId:intent.orderId},payment_intent_data:{capture_method:"automatic",metadata:{operationId:intent.operationId,tenantId:intent.tenantId,orderId:intent.orderId}}},this.options(permit)),permit.expectedRevision));
+  return this.attempt(async()=>this.checkout(await this.stripe.checkout.sessions.create({mode:"payment",payment_method_configuration:this.cardOnlyConfiguration,line_items:[{quantity:intent.quantity,price_data:{currency:"usd",unit_amount:intent.unitPriceMinor,product_data:{name:intent.skuName}}}],expires_at:Math.floor(Date.parse(intent.expiresAt)/1000),success_url:intent.successUrl,cancel_url:intent.cancelUrl,metadata:{operationId:intent.operationId,tenantId:intent.tenantId,orderId:intent.orderId},payment_intent_data:{capture_method:"automatic",metadata:{operationId:intent.operationId,tenantId:intent.tenantId,orderId:intent.orderId}}},this.options(permit)),permit.expectedRevision));
  }
  async expireCheckout(intent:{operationId:string;sessionId:string},permit:DispatchPermit){
   if(!this.valid({kind:"CHECKOUT_EXPIRE",intent},permit))return {kind:"AMBIGUOUS",code:"DISPATCH_DENIED"} as const;
