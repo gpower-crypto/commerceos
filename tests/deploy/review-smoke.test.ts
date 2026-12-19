@@ -23,20 +23,44 @@ describe.skipIf(!url||new URL(url).port!=="55432")("standalone local review entr
    await page.getByRole("button",{name:"Orders",exact:true}).click();
    await fp.goto(origin+"/auth/login");await fp.getByRole("link",{name:"Sam Rivera · finance"}).click();await fp.goto(origin+"/refunds");await fp.getByText("Customer service adjustment",{exact:false}).first().waitFor();await fp.screenshot({path:"test-results/integrated/review/seeded-approvals.png",fullPage:true});
    await page.getByRole("button",{name:"+ New order"}).focus();await page.keyboard.press("Enter");const modal=page.getByRole("dialog");await modal.getByRole("combobox").locator("option").filter({hasText:"Field bag"}).waitFor({state:"attached"});await modal.getByRole("combobox").selectOption({label:"Field bag · $100.00 · 11 available"});
-   await modal.getByRole("button",{name:"Create order",exact:true}).click();await page.getByRole("button",{name:"Reserve stock",exact:true}).click();await page.getByRole("button",{name:"Start checkout",exact:true}).click();
+   let firstKey:string|null=null,retryKey:string|null=null,acceptedStatus=0;
+   await page.route(/\/api\/v1\/tenants\/[^/]+\/orders$/,async route=>{
+    if(route.request().method()!=="POST"){await route.continue();return;}
+    const key=route.request().headers()["idempotency-key"]??null;
+    if(!firstKey){firstKey=key;const result=await route.fetch();acceptedStatus=result.status();await route.abort("failed");}
+    else{retryKey=key;await route.continue();}
+   });
+   await modal.getByRole("button",{name:"Create order",exact:true}).click();await modal.getByRole("button",{name:"Retry identical request",exact:true}).waitFor();
+   expect(acceptedStatus).toBe(201);expect(firstKey).toBeTruthy();await page.screenshot({path:"test-results/integrated/review/lost-client-response.png"});
+   await modal.getByRole("button",{name:"Retry identical request",exact:true}).click();await page.getByRole("button",{name:"Reserve stock",exact:true}).waitFor();expect(retryKey).toBe(firstKey);
+   await page.unroute(/\/api\/v1\/tenants\/[^/]+\/orders$/);
+   await page.getByRole("button",{name:"Reserve stock",exact:true}).click();await page.getByRole("button",{name:"Start checkout",exact:true}).click();
    const orderPath=new URL(page.url()).pathname;
    await page.getByRole("link",{name:"Open simulated Checkout"}).click();
    const [confirmation]=await Promise.all([page.waitForResponse(r=>r.request().method()==="POST"&&r.url().includes("/__review/checkout/")),page.getByRole("button",{name:"Confirm simulated payment"}).click()]);
    expect(confirmation.status(),"Simulated Checkout form must pass CSRF and redirect").toBe(303);
    await page.waitForURL(origin+orderPath);
-   await page.getByRole("button",{name:"Request refund",exact:true}).click({timeout:15000});const refund=page.getByRole("dialog");await refund.getByLabel("Amount (USD)").fill("30.00");await refund.getByLabel("Explanation").fill("Hands-on smoke refund");
-   await refund.getByRole("button",{name:"Send request"}).click();await page.getByText("Hands-on smoke refund",{exact:true}).waitFor();
+   await page.getByRole("button",{name:"Request refund",exact:true}).click({timeout:15000});const refund=page.getByRole("dialog");await refund.getByLabel("Amount (USD)").fill("30.00");const note="Hands-on smoke refund <img src=x onerror=window.__cosInjected=1>";await refund.getByLabel("Explanation").fill(note);
+   await refund.getByRole("button",{name:"Send request"}).click();await page.getByText(note,{exact:true}).waitFor();expect(await page.locator("img[src=x]").count()).toBe(0);expect(await page.evaluate(()=>typeof (window as unknown as {__cosInjected?:number}).__cosInjected)).toBe("undefined");
    await fp.goto(origin+"/refunds");
    const entry=fp.locator("article.refund").filter({hasText:"Hands-on smoke refund"});await entry.getByRole("button",{name:"Review & approve"}).click();
    await fp.getByRole("dialog").getByText("$30.00",{exact:true}).first().waitFor();await fp.getByRole("dialog").getByRole("button",{name:/Approve/}).click();
    await fp.getByText("Approval recorded.",{exact:true}).waitFor();
    await page.goto(origin+orderPath);await page.getByText("Provider confirmed the refund.",{exact:true}).waitFor({timeout:20000});
    await page.screenshot({path:"test-results/integrated/review/complete-journey.png",fullPage:true});
+   const rivalContext=await browser.newContext({viewport:{width:1440,height:1000}}),rival=await rivalContext.newPage();
+   try{
+    await rival.goto(origin+"/auth/login");await rival.getByRole("link",{name:"Alex Morgan · operator"}).click();await rival.goto(origin+orderPath);
+    for(const [i,p] of [page,rival].entries()){await p.getByRole("button",{name:"Request refund",exact:true}).click();await p.getByRole("dialog").getByLabel("Amount (USD)").fill("40.00");await p.getByRole("dialog").getByLabel("Explanation").fill("Competing browser refund "+i);}
+    const responses=await Promise.all([page,rival].map(async p=>{const [res]=await Promise.all([p.waitForResponse(r=>r.url().endsWith("/refunds")&&r.request().method()==="POST"),p.getByRole("dialog").getByRole("button",{name:"Send request"}).click()]);return res.status();}));
+    expect([...responses].sort()).toEqual([201,409]);const winner=responses.indexOf(201),loser=1-winner,winning=[page,rival][winner]!,losing=[page,rival][loser]!;
+    await losing.getByRole("dialog").getByText("Only $30.00 remains available to refund. Review the balance and submit a new request.",{exact:true}).waitFor();
+    await losing.screenshot({path:"test-results/integrated/review/refund-capacity-conflict.png",fullPage:true});
+    const winningRequest=winning.locator("article.refund").filter({hasText:"Competing browser refund "+winner});await winningRequest.getByRole("button",{name:"Withdraw",exact:true}).click();
+    await winningRequest.getByText("Request withdrawn.",{exact:true}).waitFor();
+    if(losing===page)await losing.keyboard.press("Escape");
+   }finally{await rivalContext.close();}
+
    await page.getByRole("combobox",{name:"Workspace",exact:true}).selectOption({label:"Cedar Workshop"});await page.getByText("Workshop apron",{exact:false}).first().waitFor();expect(await page.getByText("Field bag",{exact:false}).count()).toBe(0);expect(await page.getByRole("button",{name:"+ New order"}).count()).toBe(0);
    await page.screenshot({path:"test-results/integrated/review/tenant-switch-viewer.png",fullPage:true});
    await page.getByRole("button",{name:"Sign out",exact:true}).click();await page.getByRole("link",{name:"Choose local test identity"}).waitFor();
