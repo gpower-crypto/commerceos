@@ -89,6 +89,7 @@ app.post("/__review/checkout/:id",express.urlencoded({extended:false,limit:"2kb"
  if(!q||!(await pool.query("SELECT 1 FROM memberships WHERE tenant_id=$1 AND user_id=$2 AND role='operator'",[q.tenant_id,i.userId])).rowCount){res.sendStatus(404);return;}
  await notify(provider.pay(s.sessionId));res.redirect(303,"/orders/"+q.order_id);
 });
+app.get(["/","/orders/:id","/inventory","/refunds"],async(_req,res)=>{const html=await readFile(resolve("apps/web/dist/index.html"),"utf8");res.type("html").send(html.replace("</head>",'<meta name="commerceos-review" content="simulated"></head>'));});
 app.use(createApp({origin,staticDir:resolve("apps/web/dist"),identity:auth.identity,commands,reads,immediateCheckout:async id=>{await runner.runOne(id,true);}}));
 let busy=false;const timer=setInterval(async()=>{if(busy)return;busy=true;try{for(let i=0;i<10;i++)if(!await runner.runOne())break;}catch{console.error("Review worker failed");}finally{busy=false;}},1000);
 const sweeps=setInterval(()=>{void domain.scheduleSweeps().catch(()=>console.error("Review sweep failed"));},60000);
