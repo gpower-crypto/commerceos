@@ -39,7 +39,7 @@ export class CommerceReads{
   return tx(this.pool,async db=>{await member(db,a);
    // One set-based summary query; no detail retrieval, approval hashes or actor joins.
    const rows=(await db.query<OrderJoin&{cursor_key:string;stock:string;payment_status:string;rollup:string;attention_code:string|null;attention_since:Date}>(`
-    WITH summaries AS (
+    WITH refund_flags AS MATERIALIZED (SELECT r.payment_id,bool_or(r.status='UNKNOWN') AS unknown,bool_or(r.status IN ('APPROVED','SUBMITTING','PENDING','UNKNOWN')) AS in_progress,bool_or(r.status='REQUESTED') AS requested FROM refunds r WHERE r.tenant_id=$1 GROUP BY r.payment_id), summaries AS MATERIALIZED (
      SELECT o.*,s.code,s.name,COALESCE(h.status,'NONE') AS stock,COALESCE(p.status,'NOT_STARTED') AS payment_status,
       CASE WHEN p.review_required OR flags.unknown THEN 'ATTENTION' WHEN flags.in_progress THEN 'IN_PROGRESS' WHEN flags.requested THEN 'REQUESTED'
        WHEN p.refunded_minor>0 THEN CASE WHEN p.refunded_minor=p.captured_minor THEN 'FULL' ELSE 'PARTIAL' END ELSE 'NONE' END AS rollup,
@@ -48,7 +48,7 @@ export class CommerceReads{
      FROM orders o JOIN catalog_skus s ON s.tenant_id=o.tenant_id AND s.id=o.sku_id
      LEFT JOIN reservations h ON h.tenant_id=o.tenant_id AND h.order_id=o.id
      LEFT JOIN payments p ON p.tenant_id=o.tenant_id AND p.order_id=o.id
-     LEFT JOIN (SELECT r.payment_id,bool_or(r.status='UNKNOWN') AS unknown,bool_or(r.status IN ('APPROVED','SUBMITTING','PENDING','UNKNOWN')) AS in_progress,bool_or(r.status='REQUESTED') AS requested FROM refunds r WHERE r.tenant_id=$1 GROUP BY r.payment_id) flags ON flags.payment_id=p.id
+     LEFT JOIN refund_flags flags ON flags.payment_id=p.id
      WHERE o.tenant_id=$1 AND ($2::text IS NULL OR strpos(lower(o.number),lower($2))>0 OR strpos(lower(s.code),lower($2))>0 OR strpos(lower(s.name),lower($2))>0)
        AND ($7::timestamptz IS NULL OR (o.updated_at,o.id)<($7::timestamptz,$8::uuid))
     ) SELECT *,${timeKey("updated_at")} AS cursor_key FROM summaries
