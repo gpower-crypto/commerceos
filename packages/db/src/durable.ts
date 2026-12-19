@@ -111,7 +111,7 @@ export class PgDurable implements WebhookInboxPort,DurableJobPort{
    }else if(m.kind==="CHECKOUT_EXPIRE"){
     if(!hold||hold.status!=="CLOSING"||p.checkout_session_id!==m.intent.sessionId||p.status==="SUCCEEDED")return null;
    }else{
-    if(!r||!["APPROVED","SUBMITTING","UNKNOWN"].includes(r.status)||p.status!=="SUCCEEDED"||p.payment_intent_id!==m.intent.paymentIntentId||Number(r.amount_minor)!==m.intent.amountMinor||r.fingerprint!==fingerprint(t,o,p,r)||p.active_refund_id&&p.active_refund_id!==r.id||Number(p.held_minor)<Number(r.amount_minor))return null;
+    if(!r||!["APPROVED","SUBMITTING","UNKNOWN"].includes(r.status)||o.status!=="PAID"||p.status!=="SUCCEEDED"||p.payment_intent_id!==m.intent.paymentIntentId||Number(r.amount_minor)!==m.intent.amountMinor||r.fingerprint!==fingerprint(t,o,p,r)||p.active_refund_id&&p.active_refund_id!==r.id||Number(p.held_minor)<Number(r.amount_minor))return null;
     if(!approved||pre?.approver_id!==r.approver_id){
      if(!op.first_possible_submit_at&&r.status==="APPROVED"){await db.query("UPDATE refunds SET status='CANCELED' WHERE tenant_id=$1 AND id=$2",[t,r.id]);await db.query("UPDATE payments SET held_minor=held_minor-$3 WHERE tenant_id=$1 AND id=$2",[t,p.id,r.amount_minor]);await state(db,t,id,"CANCELED");await touch(db,t,x);await log(db,t,c,r.id,"REFUND_CANCELED","APPROVED","CANCELED","REFUND");}return null;
     }
@@ -182,11 +182,11 @@ export class PgDurable implements WebhookInboxPort,DurableJobPort{
   if(!scan.complete)return "RECONCILE";const t=ctx.tenantId;if(c.job.tenantId!==null&&(c.job.tenantId!==t||c.job.operationId!==ctx.operationId))return "REVIEW_REQUIRED";
   return tx(this.pool,async db=>{
    const x=await lockContext(db,t,ctx.operationId);if(!x||!await validLease(db,c,true))return "STALE_LEASE";if(Number(x.p.version)!==ctx.revision)return "RECONCILE";
-   const stored=(await db.query<{id:string;provider_id:string|null;amount_minor:string;status:string;operation_id:string|null}>("SELECT r.id,r.provider_id,r.amount_minor,r.status,op.id AS operation_id FROM refunds r LEFT JOIN operations op ON op.tenant_id=r.tenant_id AND op.refund_id=r.id WHERE r.tenant_id=$1 AND r.payment_id=$2",[t,x.p.id])).rows;
+   const stored=(await db.query<{id:string;provider_id:string|null;amount_minor:string;status:string;operation_id:string|null;first_possible_submit_at:Date|null}>("SELECT r.id,r.provider_id,r.amount_minor,r.status,op.id AS operation_id,op.first_possible_submit_at FROM refunds r LEFT JOIN operations op ON op.tenant_id=r.tenant_id AND op.refund_id=r.id WHERE r.tenant_id=$1 AND r.payment_id=$2",[t,x.p.id])).rows;
    const seen=new Set<string>();
    for(const v of scan.refunds){const parsed=ProviderObservation.parse(v);if(parsed.kind!=="REFUND"||v.account!==x.p.account||v.paymentIntentId!==x.p.payment_intent_id||v.expectedRevision!==ctx.revision||seen.has(v.refundId))return freeze(db,t,x,c);seen.add(v.refundId);
     const match=stored.find(r=>r.provider_id===v.refundId||v.operationId&&r.operation_id===v.operationId);
-    if(!match||Number(match.amount_minor)!==v.amountMinor||match.provider_id&&match.provider_id!==v.refundId||match.status==="SUCCEEDED"&&v.status!=="succeeded")return freeze(db,t,x,c);
+    if(!match||!match.first_possible_submit_at||Number(match.amount_minor)!==v.amountMinor||match.provider_id&&match.provider_id!==v.refundId||match.status==="SUCCEEDED"&&v.status!=="succeeded"||["REQUESTED","APPROVED","REJECTED","WITHDRAWN","EXPIRED"].includes(match.status)||["FAILED","CANCELED"].includes(match.status)&&v.status==="succeeded")return freeze(db,t,x,c);
    }
    if(stored.some(r=>r.status==="SUCCEEDED"&&(!r.provider_id||!seen.has(r.provider_id))))return freeze(db,t,x,c);
    return "APPLIED";
@@ -200,7 +200,10 @@ export class PgDurable implements WebhookInboxPort,DurableJobPort{
    if(f.kind==="MISMATCH")return freeze(db,ctx.tenantId,x,c);
    if(x.r&&["SUCCEEDED","FAILED","CANCELED","REJECTED","WITHDRAWN","EXPIRED"].includes(x.r.status)||!x.r&&["SUCCEEDED","CANCELED_NO_PAY"].includes(x.p.status))return "APPLIED";
    // Even transport rejection is treated conservatively until a canonical terminal observation.
-   if(x.r&&["SUBMITTING","UNKNOWN","PENDING"].includes(x.r.status))await db.query("UPDATE refunds SET status='UNKNOWN' WHERE tenant_id=$1 AND id=$2",[ctx.tenantId,x.r.id]);
+   if(x.r&&["SUBMITTING","UNKNOWN","PENDING"].includes(x.r.status)){
+    await db.query("UPDATE refunds SET status='UNKNOWN',last_checked_at=clock_timestamp(),next_check_at=clock_timestamp()+interval '5 seconds' WHERE tenant_id=$1 AND id=$2",[ctx.tenantId,x.r.id]);
+    if(x.r.status!=="UNKNOWN")await log(db,ctx.tenantId,c,x.r.id,"REFUND_UNKNOWN",x.r.status,"UNKNOWN","REFUND",Number(x.r.amount_minor));
+   }
    if(!x.r&&x.p.status!=="SUCCEEDED")await db.query("UPDATE payments SET status='VERIFYING' WHERE tenant_id=$1 AND id=$2",[ctx.tenantId,x.p.id]);
    await state(db,ctx.tenantId,x.op.id,"UNKNOWN");await touch(db,ctx.tenantId,x);await queueRead(db,ctx.tenantId,x,c);return "APPLIED";
   });
