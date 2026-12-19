@@ -10,7 +10,8 @@ try{
  const name="commerceos_runtime";
  const prior=(await db.query("SELECT rolname,rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls FROM pg_roles WHERE rolname=$1",[name])).rows[0];
  if(prior&&(prior.rolsuper||prior.rolcreatedb||prior.rolcreaterole||prior.rolreplication||prior.rolbypassrls))throw Error("Existing runtime role has unsafe privileges");
- const statement=(await db.query("SELECT format($1,$2) AS sql",[prior?"ALTER ROLE commerceos_runtime WITH LOGIN NOINHERIT PASSWORD %L":"CREATE ROLE commerceos_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L",password])).rows[0].sql;
+ if(prior&&(await db.query("SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.member WHERE r.rolname=$1",[name])).rowCount)throw Error("Runtime role must not inherit other roles");
+ const statement=(await db.query("SELECT format($1::text,$2::text) AS sql",[prior?"ALTER ROLE commerceos_runtime WITH LOGIN NOINHERIT PASSWORD %L":"CREATE ROLE commerceos_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L",password])).rows[0].sql;
  await db.query(statement);
  await db.query("GRANT CONNECT ON DATABASE commerceos_sandbox TO commerceos_runtime");
  await db.query("GRANT USAGE ON SCHEMA public TO commerceos_runtime");
