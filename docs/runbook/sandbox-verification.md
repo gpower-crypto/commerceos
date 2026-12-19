@@ -4,9 +4,9 @@ No credentials are needed for ordinary integrated CI. Real Stripe and Google acc
 
 ## 1. Dedicated Stripe sandbox
 In the Stripe Dashboard account picker create/select an isolated sandbox. Obtain its account ID (acct_), sandbox secret key (sk_test_; never sk_live_), and a payment method configuration (pmc_) with card enabled and every other method (including wallets/Link) disabled. Keep the configuration unchanged while operations may be unresolved. The runtime preflight rejects inactive/live/non-card-only configurations and an account mismatch. A Stripe account restricted key needs all relevant read/create/expire/refund access; use only a sandbox key.
-Install Stripe CLI from https://docs.stripe.com/cli/install, authenticate to the intended sandbox, and run:
+Install Stripe CLI v1.51.0 or later from https://docs.stripe.com/cli/install, authenticate to the intended sandbox, and run:
 ```sh
-stripe listen --forward-to http://127.0.0.1:4173/webhooks/stripe
+stripe listen --all-snapshot --forward-to http://127.0.0.1:4173/webhooks/stripe
 ```
 Use its local signing secret (whsec_) in STRIPE_WEBHOOK_SECRET. Confirm the CLI/account's snapshot event API version matches 2026-12-16.endive; the handler deliberately rejects other versions. If necessary configure the dedicated sandbox/CLI's supported API version, not the live account. Do not bypass verification. See https://docs.stripe.com/webhooks#local-listener. Keep listener running throughout acceptance.
 
