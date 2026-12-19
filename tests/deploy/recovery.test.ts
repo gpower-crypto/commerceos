@@ -24,7 +24,7 @@ describe.skipIf(!dbUrl)("Deterministic failure and concurrency acceptance — re
  beforeAll(async()=>{
   process.env.COMMERCEOS_TEST_AUTH="1";provider=new TestProvider(account,origin);runner=new Runner(domain,provider);
   await admin.query("CREATE SCHEMA "+schema);
-  for(const f of ["001_orders_stock.sql","002_payments_jobs.sql","003_read_indexes.sql","004_audit_integrity.sql"])await pool.query(await readFile(new URL("../../packages/db/migrations/"+f,import.meta.url),"utf8"));
+  for(const f of ["001_orders_stock.sql","002_payments_jobs.sql","003_read_indexes.sql","004_audit_integrity.sql","005_membership_lock.sql"])await pool.query(await readFile(new URL("../../packages/db/migrations/"+f,import.meta.url),"utf8"));
   await pool.query("INSERT INTO tenants VALUES($1,'Northstar'),($2,'Cedar')",[ids.tenant,ids.foreignTenant]);
   await pool.query("INSERT INTO users(id,issuer,subject,display_name) VALUES($1,'test','alex','Alex'),($2,'test','sam','Sam')",[ids.operator,ids.finance]);
   await pool.query("INSERT INTO memberships VALUES($1,$2,'operator'),($1,$3,'finance')",[ids.tenant,ids.operator,ids.finance]);
