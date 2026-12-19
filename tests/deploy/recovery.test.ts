@@ -111,4 +111,43 @@ describe.skipIf(!dbUrl)("Deterministic failure and concurrency acceptance — re
   await expect(pool.query("UPDATE operations SET provider_key='changed' WHERE id=$1",[o.op])).rejects.toThrow("immutable operation");
   await expect(pool.query("INSERT INTO orders(tenant_id,id,number,sku_id,quantity,unit_price_minor) VALUES($1,$2,'FOREIGN',$3,1,10000)",[ids.foreignTenant,randomUUID(),o.sku])).rejects.toMatchObject({code:"23503"});
  });
+ it("serializes 25 competing refund holds, approval races and two approved operations",async()=>{
+  for(let round=0;round<25;round++){
+   const o=await paid(),body={amountMinor:6000,reason:"OTHER",note:"Capacity race "+round};
+   const barrier=await pool.connect();let pending:Promise<PromiseSettledResult<Awaited<ReturnType<typeof commands.requestRefund>>>[]>|undefined;
+   try{
+    await barrier.query("BEGIN");await barrier.query("SELECT id FROM orders WHERE tenant_id=$1 AND id=$2 FOR UPDATE",[ids.tenant,o.id]);
+    pending=Promise.allSettled([commands.requestRefund(operator,o.id,randomUUID(),body),commands.requestRefund(operator,o.id,randomUUID(),body)]);
+    let waiting=0;
+    for(let i=0;i<100;i++){
+     await barrier.query("SELECT pg_stat_clear_snapshot()");
+     waiting=Number((await barrier.query("SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'SELECT * FROM orders WHERE tenant_id=$1 AND id=$2 FOR UPDATE%'")).rows[0].n);
+     if(waiting>=2)break;await new Promise(r=>setTimeout(r,10));
+    }
+    expect(waiting).toBeGreaterThanOrEqual(2);
+   }finally{await barrier.query("ROLLBACK");barrier.release();}
+   const results=await pending!,success=results.filter(r=>r.status==="fulfilled");
+   expect(success).toHaveLength(1);expect(results.find(r=>r.status==="rejected")?.reason).toMatchObject({code:"REFUND_LIMIT"});
+   const d=await reads.order(operator,o.id);expect(d.payment).toMatchObject({heldMinor:6000,refundedMinor:0,refundableMinor:4000});expect(d.refunds).toHaveLength(1);
+  }
+  const o=await paid(),body={amountMinor:3000,reason:"OTHER",note:"Serialized approved operations"},key=randomUUID();
+  const a=await commands.requestRefund(operator,o.id,key,body);expect(await commands.requestRefund(operator,o.id,key,body)).toEqual(a);
+  await expect(commands.requestRefund(operator,o.id,key,{...body,amountMinor:2000})).rejects.toMatchObject({code:"IDEMPOTENCY_MISMATCH"});
+  const b=await commands.requestRefund(operator,o.id,randomUUID(),body);
+  const f=(await reads.refund(finance,a.resourceId)).approvalFingerprint;
+  const approvals=await Promise.allSettled([commands.decideRefund(finance,a.resourceId,randomUUID(),"approve",{fingerprint:f}),commands.decideRefund(finance,a.resourceId,randomUUID(),"approve",{fingerprint:f})]);
+  expect(approvals.filter(r=>r.status==="fulfilled")).toHaveLength(1);
+  const ap=approvals.find(r=>r.status==="fulfilled")!;if(ap.status!=="fulfilled")throw Error("No approval");
+  const bp=await commands.decideRefund(finance,b.resourceId,randomUUID(),"approve",{fingerprint:(await reads.refund(finance,b.resourceId)).approvalFingerprint});
+  const j1=await job(ap.value.operationId!,"REFUND_SUBMIT"),j2=await job(bp.operationId!,"REFUND_SUBMIT");
+  const g=await grant(j1),other=await domain.claim(j2);expect(other).not.toBeNull();
+  const w=await domain.loadClaim(other!);if(w.kind!=="OPERATION")throw Error("No context");
+  expect(await domain.authorizeDispatch(other!,w.context.operationId,w.context.paramsHash!,10000)).toBeNull();
+  expect((await reads.order(operator,o.id)).payment?.heldMinor).toBe(6000);
+  if(g.grant.mutation.kind!=="REFUND_SUBMIT")throw Error("Wrong mutation");
+  const observed=await provider.createRefund(g.grant.mutation.intent,g.grant.permit);if(observed.kind!=="OBSERVED")throw Error("No observation");
+  expect(await domain.applyObservation(g.claim,g.ctx,observed.value)).toBe("APPLIED");await domain.finish(g.claim,{kind:"DONE"});
+  await domain.finish(other!,{kind:"RETRY",code:"SERIALIZED",nextRunAt:new Date().toISOString()});await runner.runOne(j2);
+  expect((await reads.order(operator,o.id)).payment).toMatchObject({heldMinor:0,refundedMinor:6000,refundableMinor:4000});
+ },90000);
 });
