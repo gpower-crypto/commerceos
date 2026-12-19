@@ -11,7 +11,7 @@ const temp=mkdtempSync(join(tmpdir(),"commerceos-restore-")),dump=join(temp,"bac
 function url(name){const x=new URL(root);x.pathname="/"+name;return x.href;}
 function run(cmd,args,env=process.env){const r=spawnSync(cmd,args,{env,encoding:"utf8",maxBuffer:8*1024*1024});if(r.status!==0)throw Error(cmd+" failed: "+(r.stderr??"").slice(-1500));return (r.stdout??"").trim();}
 const sql=(db,query)=>run("psql",[url(db),"-X","-q","-v","ON_ERROR_STOP=1","-At","-c",query]);
-const migrations=["001_orders_stock.sql","002_payments_jobs.sql","003_read_indexes.sql","004_audit_integrity.sql"];
+const migrations=["001_orders_stock.sql","002_payments_jobs.sql","003_read_indexes.sql","004_audit_integrity.sql","005_membership_lock.sql"];
 const tenant="10000000-0000-4000-8000-000000000001",user="20000000-0000-4000-8000-000000000001",sku="30000000-0000-4000-8000-000000000001",order="40000000-0000-4000-8000-000000000001",payment="50000000-0000-4000-8000-000000000001",refund="60000000-0000-4000-8000-000000000001",op="70000000-0000-4000-8000-000000000001";
 const checkoutOp="70000000-0000-4000-8000-000000000002";
 const expiry="2026-12-19T18:00:00.000Z",returnUrl="http://127.0.0.1:4173/orders/"+order;
@@ -49,7 +49,7 @@ try{
  // Upgrade live source, rerun idempotently; verify identical preserved rows.
  for(let i=0;i<2;i++)console.log(run("node",["packages/db/scripts/migrate.mjs"],{...process.env,DATABASE_URL:url(source)}));
  if(sql(source,snapshot)!==before)throw Error("Upgrade altered business rows");
- if(sql(source,"SELECT count(*) FROM schema_migrations")!=="4")throw Error("Migration count incorrect");
+ if(sql(source,"SELECT count(*) FROM schema_migrations")!=="5")throw Error("Migration count incorrect");
  // Restore backup separately; never destroy source or replace unresolved financial state.
  run("pg_restore",["--exit-on-error","--no-owner","--no-acl","--dbname="+url(restored),dump]);
  if(sql(restored,snapshot)!==before)throw Error("Restored rows differ");
