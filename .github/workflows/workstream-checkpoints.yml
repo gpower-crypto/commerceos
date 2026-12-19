@@ -34,9 +34,9 @@ jobs:
         run: |
           git config user.email integration-ci@example.invalid
           git config user.name integration-ci
-          git merge --no-edit 45dbd549dadfe0d064981ac623d981852bf888e7
-          git merge --no-edit 728777cf2f4f6525dc439af56c18d4e1881a3b9c
-          git merge --no-edit e3db7531f784c0e8a4f8df63b80ad9c46d5d5a89
+          git merge --no-edit 31aebe1d53fe02f28e2ab7efb0f8089d4e27bc0e
+          git merge --no-edit b96d933ebebdd439be4bd2f13a3f4124fa54a2b6
+          git merge --no-edit aad0fdd7686be3ee135b25ea7c6c257714311e1d
           git log -5 --oneline
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -50,6 +50,8 @@ jobs:
       - run: pnpm --filter @commerceos/web exec tsc --noEmit -p tsconfig.json
       - run: pnpm build
       - run: node scripts/local-build.mjs
+      - run: node --check apps/api/scripts/identify-google.mjs
+      - run: docker compose -f compose.sandbox.yaml config --quiet
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm exec vitest run
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
