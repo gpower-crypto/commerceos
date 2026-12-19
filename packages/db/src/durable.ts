@@ -104,7 +104,7 @@ export class PgDurable implements WebhookInboxPort,DurableJobPort{
   return tx(this.pool,async db=>{
    // Lock approver membership before domain rows, matching user command lock order.
    const pre=(await db.query<{approver_id:string|null}>("SELECT r.approver_id FROM operations op JOIN refunds r ON r.tenant_id=op.tenant_id AND r.id=op.refund_id WHERE op.tenant_id=$1 AND op.id=$2",[t,id])).rows[0];
-   const approved=pre?.approver_id?Boolean((await db.query("SELECT m.user_id FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.role='finance' AND u.active FOR SHARE OF m,u",[t,pre.approver_id])).rowCount):false;
+   const approved=pre?.approver_id?Boolean((await db.query("SELECT role FROM lock_active_membership($1,$2) WHERE role='finance'",[t,pre.approver_id])).rowCount):false;
    const x=await lockContext(db,t,id);if(!x||!await validLease(db,c,true))return null;
    const {o,p,r,op,hold}=x,now=await clock(db),first=op.first_possible_submit_at??now;
    if(!op.mutation||!op.provider_key||op.params_hash!==hash||["SUCCEEDED","FAILED","CANCELED","REVIEW_REQUIRED"].includes(op.state)||p.review_required)return null;
