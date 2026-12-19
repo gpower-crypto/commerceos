@@ -4,7 +4,7 @@ import { JobClaim,VerifiedEventHint,OperationContext,Mutation,DispatchGrant,Prov
 import type { DurableJobPort,WebhookInboxPort,ClaimWork,LookupResult,ApplyResult,JobFinish,ProviderFailure,RefundObservation } from "../../contracts/src/index.js";
 import { tx,clock,enqueue,sha,audit } from "./transaction.js";
 import type { DB } from "./transaction.js";
-import { lockOrder,lockStock,lockPayment,lockRefund,reservation,fingerprint } from "./commerce.js";
+import { lockOrder,lockStock,lockPayment,lockRefund,reservation,fingerprint,closeReservation } from "./commerce.js";
 import type { PaymentRow,RefundRow } from "./commerce.js";
 
 type JobRow={id:string;tenant_id:string|null;kind:string;target_id:string;operation_id:string|null;correlation_id:string;lease_token:string;lease_until:Date;attempt:number};
@@ -127,7 +127,7 @@ export class PgDurable implements WebhookInboxPort,DurableJobPort{
  async applyObservation(c:JobClaim,ctx:OperationContext,input:ProviderObservation):Promise<ApplyResult>{
   const v=ProviderObservation.parse(input),t=ctx.tenantId;
   if(v.expectedRevision===null||v.expectedRevision!==ctx.revision)return "RECONCILE";
-  if(c.job.tenantId!==null&&c.job.tenantId!==t)return "REVIEW_REQUIRED";
+  if(c.job.tenantId!==null&&(c.job.tenantId!==t||c.job.operationId!==ctx.operationId))return "REVIEW_REQUIRED";
   return tx(this.pool,async db=>{
    const x=await lockContext(db,t,ctx.operationId);if(!x||!await validLease(db,c,true))return "STALE_LEASE";
    const {p,o,r,op,hold}=x;if(Number(p.version)!==v.expectedRevision)return "RECONCILE";
@@ -149,12 +149,13 @@ export class PgDurable implements WebhookInboxPort,DurableJobPort{
    if(v.kind==="CHECKOUT"){
     if(p.checkout_session_id&&p.checkout_session_id!==v.sessionId||!p.checkout_session_id&&v.operationId!==original.id||p.payment_intent_id&&v.paymentIntentId&&p.payment_intent_id!==v.paymentIntentId)return freeze(db,t,x,c);
     if(p.status==="SUCCEEDED"&&v.status!=="complete")return "APPLIED";
-    await db.query("UPDATE payments SET checkout_session_id=$3,payment_intent_id=COALESCE(payment_intent_id,$4),checkout_url=$5,status=CASE WHEN status='SUCCEEDED' THEN status WHEN $6='open' THEN 'AWAITING_PAYMENT' ELSE 'VERIFYING' END WHERE tenant_id=$1 AND id=$2",[t,p.id,v.sessionId,v.paymentIntentId,v.status==="open"?v.url:null,v.status]);
+    if(p.status==="CANCELED_NO_PAY"&&v.status!=="expired")return freeze(db,t,x,c);
+    await db.query("UPDATE payments SET checkout_session_id=$3,payment_intent_id=COALESCE(payment_intent_id,$4),checkout_status=$6,checkout_url=CASE WHEN $7='CLOSING' THEN NULL ELSE $5 END,status=CASE WHEN status IN ('SUCCEEDED','CANCELED_NO_PAY') THEN status WHEN $6='open' AND $7<>'CLOSING' THEN 'AWAITING_PAYMENT' ELSE 'VERIFYING' END WHERE tenant_id=$1 AND id=$2",[t,p.id,v.sessionId,v.paymentIntentId,v.status==="open"?v.url:null,v.status,hold?.status??"ACTIVE"]);
     await state(db,t,op.id,"SUCCEEDED");
     // No-pay requires expired checkout AND no PI, or a separate canonical canceled PI read.
     if(v.status==="expired"&&!v.paymentIntentId&&!p.payment_intent_id&&hold&&["ACTIVE","CLOSING"].includes(hold.status)){
-     await db.query("UPDATE reservations SET status='RELEASED' WHERE tenant_id=$1 AND id=$2",[t,hold.id]);await db.query("UPDATE inventory SET reserved=reserved-$3 WHERE tenant_id=$1 AND sku_id=$2",[t,o.sku_id,hold.quantity]);await db.query("UPDATE payments SET status='CANCELED_NO_PAY' WHERE tenant_id=$1 AND id=$2",[t,p.id]);await db.query("UPDATE orders SET status='EXPIRED' WHERE tenant_id=$1 AND id=$2",[t,o.id]);await log(db,t,c,o.id,"PAYMENT_NO_PAY",o.status,"EXPIRED");
-    }else if(v.status!=="open"||v.paymentIntentId){await queueRead(db,t,x,c);}
+     await db.query("UPDATE reservations SET status='RELEASED' WHERE tenant_id=$1 AND id=$2",[t,hold.id]);await db.query("UPDATE inventory SET reserved=reserved-$3 WHERE tenant_id=$1 AND sku_id=$2",[t,o.sku_id,hold.quantity]);await db.query("UPDATE payments SET status='CANCELED_NO_PAY' WHERE tenant_id=$1 AND id=$2",[t,p.id]);const reason=hold.close_reason??"EXPIRED";await db.query("UPDATE orders SET status=$3 WHERE tenant_id=$1 AND id=$2",[t,o.id,reason]);await log(db,t,c,o.id,"PAYMENT_NO_PAY",o.status,reason);
+    }else if(v.status==="open"&&hold?.status==="CLOSING"){await closeReservation(db,t,o,hold,{...p,checkout_session_id:v.sessionId,checkout_status:v.status,payment_intent_id:v.paymentIntentId??p.payment_intent_id},"EXPIRED",c.job.correlationId);}else if(v.status!=="open"||v.paymentIntentId){await queueRead(db,t,x,c);}
     await touch(db,t,x);if(v.status==="open"&&p.status!=="AWAITING_PAYMENT")await log(db,t,c,o.id,"CHECKOUT_READY",p.status,"AWAITING_PAYMENT");return "APPLIED";
    }
    if(p.payment_intent_id&&p.payment_intent_id!==v.paymentIntentId||!p.payment_intent_id&&v.operationId!==original.id)return freeze(db,t,x,c);
@@ -169,6 +170,10 @@ export class PgDurable implements WebhookInboxPort,DurableJobPort{
     await db.query("UPDATE orders SET status='PAID' WHERE tenant_id=$1 AND id=$2",[t,o.id]);await state(db,t,op.id,"SUCCEEDED");await touch(db,t,x);await log(db,t,c,o.id,"PAYMENT_CONFIRMED",o.status,"PAID","ORDER",v.amountReceivedMinor);return "APPLIED";
    }
    if(p.status==="SUCCEEDED")return v.status==="canceled"?freeze(db,t,x,c):"APPLIED";
+   if(v.status==="canceled"&&v.amountReceivedMinor===0&&p.checkout_status==="expired"&&hold&&["ACTIVE","CLOSING"].includes(hold.status)){
+    const reason=hold.close_reason??"EXPIRED";await db.query("UPDATE reservations SET status='RELEASED' WHERE tenant_id=$1 AND id=$2",[t,hold.id]);await db.query("UPDATE inventory SET reserved=reserved-$3 WHERE tenant_id=$1 AND sku_id=$2",[t,o.sku_id,hold.quantity]);await db.query("UPDATE payments SET status='CANCELED_NO_PAY',checkout_url=NULL WHERE tenant_id=$1 AND id=$2",[t,p.id]);await db.query("UPDATE orders SET status=$3 WHERE tenant_id=$1 AND id=$2",[t,o.id,reason]);await state(db,t,op.id,"CANCELED");await touch(db,t,x);await log(db,t,c,o.id,"PAYMENT_NO_PAY",o.status,reason);return "APPLIED";
+   }
+   if(p.status==="CANCELED_NO_PAY")return "APPLIED";
    // Non-success is not proof of no-pay while checkout may still be open.
    await db.query("UPDATE payments SET payment_intent_id=$3,status='VERIFYING' WHERE tenant_id=$1 AND id=$2",[t,p.id,v.paymentIntentId]);await touch(db,t,x);return "RECONCILE";
   });
@@ -192,6 +197,7 @@ export class PgDurable implements WebhookInboxPort,DurableJobPort{
    const x=await lockContext(db,ctx.tenantId,ctx.operationId);if(!x||!await validLease(db,c,true))return "STALE_LEASE";
    if(Number(x.p.version)!==ctx.revision)return "RECONCILE";
    if(f.kind==="MISMATCH")return freeze(db,ctx.tenantId,x,c);
+   if(x.r&&["SUCCEEDED","FAILED","CANCELED","REJECTED","WITHDRAWN","EXPIRED"].includes(x.r.status)||!x.r&&["SUCCEEDED","CANCELED_NO_PAY"].includes(x.p.status))return "APPLIED";
    // Even transport rejection is treated conservatively until a canonical terminal observation.
    if(x.r&&["SUBMITTING","UNKNOWN","PENDING"].includes(x.r.status))await db.query("UPDATE refunds SET status='UNKNOWN' WHERE tenant_id=$1 AND id=$2",[ctx.tenantId,x.r.id]);
    if(!x.r&&x.p.status!=="SUCCEEDED")await db.query("UPDATE payments SET status='VERIFYING' WHERE tenant_id=$1 AND id=$2",[ctx.tenantId,x.p.id]);
@@ -199,13 +205,31 @@ export class PgDurable implements WebhookInboxPort,DurableJobPort{
   });
  }
  async runSweep(c:JobClaim,limit:number){
-  // Initial bounded sweep of unapproved refund expiry. Checkout closure/reconciliation handled in subsequent slice.
+  if(c.job.kind==="HOLD_SWEEP"){
+   const bound=Math.max(1,Math.min(limit,100));
+   const due=(await this.pool.query<{tenant_id:string;order_id:string}>("SELECT tenant_id,order_id FROM reservations WHERE status='ACTIVE' AND expires_at<=clock_timestamp() ORDER BY expires_at LIMIT $1",[bound])).rows;
+   let processed=0;
+   for(const d of due)await tx(this.pool,async db=>{
+    const o=await lockOrder(db,d.tenant_id,d.order_id);await lockStock(db,d.tenant_id,o);const h=await reservation(db,d.tenant_id,o.id);
+    const p=o.status==="PAYMENT_PENDING"?await lockPayment(db,d.tenant_id,o.id):null;
+    if(!await validLease(db,c,true)||!h||h.status!=="ACTIVE"||h.expires_at>await clock(db))return;
+    const op=await closeReservation(db,d.tenant_id,o,h,p,"EXPIRED",c.job.correlationId);
+    await log(db,d.tenant_id,c,o.id,op?"PAYMENT_VERIFYING":"STOCK_RELEASED",o.status,op?"PAYMENT_PENDING":"EXPIRED");processed++;
+   });
+   return {processed,more:due.length===bound};
+  }
   if(c.job.kind!=="APPROVAL_SWEEP")return {processed:0,more:false};
   const due=(await this.pool.query<{tenant_id:string;id:string;order_id:string}>("SELECT r.tenant_id,r.id,p.order_id FROM refunds r JOIN payments p ON p.tenant_id=r.tenant_id AND p.id=r.payment_id WHERE r.status='REQUESTED' AND r.expires_at<=clock_timestamp() ORDER BY r.expires_at LIMIT $1",[Math.max(1,Math.min(limit,100))])).rows;
   let processed=0;
   for(const d of due)await tx(this.pool,async db=>{const o=await lockOrder(db,d.tenant_id,d.order_id),p=await lockPayment(db,d.tenant_id,o.id),r=await lockRefund(db,d.tenant_id,d.id);if(!await validLease(db,c,true)||r.status!=="REQUESTED"||r.expires_at>await clock(db))return;
    await db.query("UPDATE refunds SET status='EXPIRED' WHERE tenant_id=$1 AND id=$2",[d.tenant_id,r.id]);await db.query("UPDATE payments SET held_minor=held_minor-$3,version=version+1 WHERE tenant_id=$1 AND id=$2",[d.tenant_id,p.id,r.amount_minor]);await db.query("UPDATE orders SET version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",[d.tenant_id,o.id]);await log(db,d.tenant_id,c,r.id,"REFUND_EXPIRED","REQUESTED","EXPIRED","REFUND");processed++;
   });return {processed,more:due.length===Math.max(1,Math.min(limit,100))};
+ }
+ async scheduleSweeps(){
+  await tx(this.pool,async db=>{
+   await enqueue(db,null,"HOLD_SWEEP","00000000-0000-4000-8000-000000000001",null,"periodic","sweep:holds",true);
+   await enqueue(db,null,"APPROVAL_SWEEP","00000000-0000-4000-8000-000000000002",null,"periodic","sweep:approvals",true);
+  });
  }
  async finish(c:JobClaim,result:JobFinish){return tx(this.pool,async db=>{
   if(!await validLease(db,c,true))return false;
