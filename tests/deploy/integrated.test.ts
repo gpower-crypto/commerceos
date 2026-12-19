@@ -47,7 +47,7 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
  async function drain(){for(let i=0;i<30;i++){if(!await runner.runOne())return;}throw Error("Worker did not drain");}
  beforeAll(async()=>{
   await admin.query("CREATE SCHEMA "+schema);
-  for(const file of ["001_orders_stock.sql","002_payments_jobs.sql","003_read_indexes.sql","004_audit_integrity.sql"])await pool.query(await readFile(new URL("../../packages/db/migrations/"+file,import.meta.url),"utf8"));
+  for(const file of ["001_orders_stock.sql","002_payments_jobs.sql","003_read_indexes.sql","004_audit_integrity.sql","005_membership_lock.sql"])await pool.query(await readFile(new URL("../../packages/db/migrations/"+file,import.meta.url),"utf8"));
   await pool.query("INSERT INTO tenants VALUES($1,'Northstar'),($2,'Cedar')",[ids.tenant,ids.foreignTenant]);
   await pool.query("INSERT INTO users(id,issuer,subject,display_name) VALUES($1,'test','alex','Alex'),($2,'test','sam','Sam'),($3,'test','viewer','Taylor'),($4,'test','jordan','Jordan')",[ids.operator,ids.finance,ids.viewer,ids.foreignUser]);
   await pool.query("INSERT INTO memberships VALUES($1,$2,'operator'),($1,$2,'finance'),($1,$3,'finance'),($1,$4,'viewer'),($5,$6,'operator')",[ids.tenant,ids.operator,ids.finance,ids.viewer,ids.foreignTenant,ids.foreignUser]);
