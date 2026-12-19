@@ -10,5 +10,5 @@ export interface DurableJobPort {
  finish(claim:JobClaim,result:{kind:"DONE"|"RETRY"|"QUARANTINE";code?:string;nextRunAt?:string}):Promise<boolean>;
 }
 export interface CheckoutCommandPort {
- startCheckout(actor:ActorContext,orderId:string,idempotencyKey:string,expectedVersion?:number):Promise<Receipt>;
+ startCheckout(actor:ActorContext,orderId:string,idempotencyKey:string,expectedVersion?:number):Promise<{receipt:Receipt;jobId:string}>;
 }
