@@ -1,4 +1,4 @@
-import type { DurableJobPort,StripePort,OperationContext,JobClaim,ProviderObservation,ProviderResult,ProviderFailure,ApplyResult,RefundObservation } from "../../../packages/contracts/src/index.js";
+import type { DurableJobPort,StripePort,OperationContext,JobClaim,ProviderObservation,ProviderResult,ApplyResult,RefundObservation } from "../../../packages/contracts/src/index.js";
 import {canDispatch,canonicalMutation} from "../../../packages/contracts/src/index.js";
 import {createHash} from "node:crypto";
 import {performance} from "node:perf_hooks";
@@ -7,7 +7,7 @@ type ReadResult=ProviderResult<ProviderObservation>;
 const next=()=>new Date(Date.now()+5000).toISOString();
 export class Runner{
  constructor(private readonly domain:DurableJobPort,private readonly stripe:StripePort){}
- async runOne(jobId?:string){
+ async runOne(jobId?:string,immediate=false){
   const c=await this.domain.claim(jobId);if(!c)return false;
   try{
    const work=await this.domain.loadClaim(c);
@@ -19,13 +19,13 @@ export class Runner{
    const ctx=work.context;
    if(c.job.kind==="CHECKOUT_CREATE"||c.job.kind==="CHECKOUT_EXPIRE"||c.job.kind==="REFUND_SUBMIT"){
     // Recovery first: a possible previous send is never assumed to have failed.
-    if(ctx.firstPossibleSubmitAt){await this.reconcile(c,ctx);return true;}
+    if(ctx.firstPossibleSubmitAt){if(immediate){await this.retry(c,"DURABLE_RECOVERY");return true;}await this.reconcile(c,ctx);return true;}
     // For refunds scan every page before any new provider mutation; unrelated refunds freeze.
     if(c.job.kind==="REFUND_SUBMIT"){
      const scan=await this.scan(c,ctx);if(scan!=="APPLIED"){await this.complete(c,scan);return true;}
     }
     if(!ctx.paramsHash){await this.retry(c,"MISSING_INTENT");return true;}
-    const started=performance.now(),g=await this.domain.authorizeDispatch(c,ctx.operationId,ctx.paramsHash,10000);
+    const started=performance.now(),g=await this.domain.authorizeDispatch(c,ctx.operationId,ctx.paramsHash,immediate?3500:10000);
     if(!g){await this.retry(c,"DISPATCH_DENIED");return true;}
     const revised={...ctx,revision:g.permit.expectedRevision,firstPossibleSubmitAt:g.permit.firstPossibleSubmitAt};
     if(!canDispatch({grant:g,jobId:c.job.jobId,leaseToken:c.leaseToken,computedParamsHash:hash(canonicalMutation(g.mutation)),wallNowMs:Date.now(),elapsedSinceAuthorizationStartMs:performance.now()-started})){await this.retry(c,"DEADLINE");return true;}
@@ -38,7 +38,13 @@ export class Runner{
  private async retry(c:JobClaim,code:string){await this.domain.finish(c,{kind:"RETRY",code,nextRunAt:next()});}
  private async complete(c:JobClaim,result:ApplyResult){if(result==="APPLIED"||result==="REVIEW_REQUIRED")await this.domain.finish(c,{kind:"DONE"});else if(result==="RECONCILE")await this.retry(c,"RECONCILE");}
  private async handle(c:JobClaim,ctx:OperationContext,result:ReadResult){
-  if(result.kind==="OBSERVED")await this.complete(c,await this.domain.applyObservation(c,ctx,result.value));
+  if(result.kind==="OBSERVED"){
+   const outcome=await this.domain.applyObservation(c,ctx,result.value);
+   const v=result.value,read=c.job.kind==="PAYMENT_RECONCILE"||c.job.kind==="REFUND_RECONCILE";
+   const pending=v.kind==="REFUND"?["pending","requires_action"].includes(v.status):v.kind==="CHECKOUT"?v.status!=="expired":!["succeeded","canceled"].includes(v.status);
+   if(outcome==="APPLIED"&&read&&pending)await this.retry(c,"PROVIDER_PENDING");
+   else await this.complete(c,outcome);
+  }
   else {const outcome=await this.domain.recordProviderFailure(c,ctx,result);if(outcome==="REVIEW_REQUIRED")await this.complete(c,outcome);else await this.retry(c,result.code);}
  }
  private async scan(c:JobClaim,ctx:OperationContext):Promise<ApplyResult>{
@@ -62,7 +68,16 @@ export class Runner{
   }
   if(ctx.paymentIntentId){
    const r=await this.stripe.retrievePayment(ctx.paymentIntentId,ctx.revision);
-   if(r.kind==="OBSERVED"&&r.value.status==="succeeded"){const scan=await this.scan(c,ctx);if(scan!=="APPLIED"){await this.complete(c,scan);return;}}
+   if(r.kind==="OBSERVED"&&r.value.status==="succeeded"){const scan=await this.scan(c,ctx);if(scan!=="APPLIED"){await this.complete(c,scan);return;}await this.handle(c,ctx,r);return;}
+   if(r.kind==="OBSERVED"&&ctx.checkoutSessionId){
+    const session=await this.stripe.retrieveCheckout(ctx.checkoutSessionId,ctx.revision);
+    if(session.kind!=="OBSERVED"){await this.handle(c,ctx,session);return;}
+    const applied=await this.domain.applyObservation(c,ctx,session.value);
+    if(applied!=="APPLIED"){await this.complete(c,applied);return;}
+    const updated=await this.domain.loadClaim(c);
+    if(updated.kind!=="OPERATION"){await this.retry(c,"STALE_CONTEXT");return;}
+    await this.handle(c,updated.context,await this.stripe.retrievePayment(ctx.paymentIntentId,updated.context.revision));return;
+   }
    await this.handle(c,ctx,r);return;
   }
   if(ctx.checkoutSessionId){await this.handle(c,ctx,await this.stripe.retrieveCheckout(ctx.checkoutSessionId,ctx.revision));return;}
