@@ -16,7 +16,7 @@ export async function reserveStock(pool:Pool,actor:ActorContext,orderId:string,k
  try {
   await db.query("BEGIN");
   // Query current membership, not caller-provided roles. Share lock prevents concurrent revocation during command.
-  const membership=await db.query<{role:string}>("SELECT m.role FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=$1 AND m.user_id=$2 AND u.active FOR SHARE OF m,u",[actor.tenantId,actor.actorId]);
+  const membership=await db.query<{role:string}>("SELECT role FROM lock_active_membership($1,$2)",[actor.tenantId,actor.actorId]);
   if(!membership.rowCount)throw new DomainError("NOT_FOUND");
   const order=(await db.query<OrderRow>("SELECT id,sku_id,quantity,status,version FROM orders WHERE tenant_id=$1 AND id=$2 FOR UPDATE",[actor.tenantId,orderId])).rows[0];
   if(!order)throw new DomainError("NOT_FOUND");
