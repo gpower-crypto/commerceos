@@ -34,9 +34,9 @@ jobs:
         run: |
           git config user.email integration-ci@example.invalid
           git config user.name integration-ci
-          git merge --no-edit dce2052d6cf25f537a22add753ba6bfd94cd95f7
+          git merge --no-edit 947b17ed8d46025a1d17044761861b6a1a568288
           git merge --no-edit 5a05f3d33ff376a43b6da5f16768a4cb4cc000f5
-          git merge --no-edit 9f459373a0560d269f109d37f072b4a32cc5700d
+          git merge --no-edit 6bf5c77427cfa7ef17a520dcadc0e16e915d49fa
           git log -5 --oneline
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -51,7 +51,7 @@ jobs:
       - run: pnpm build
       - id: runtime
         run: node scripts/local-build.mjs
-      - run: node --check apps/api/scripts/identify-google.mjs
+      - run: node --check apps/api/scripts/identify-google.mjs && node --check packages/db/scripts/setup-runtime-role.mjs && node --check scripts/assemble-review.mjs
       - run: docker compose -f compose.sandbox.yaml config --quiet
       - run: pnpm exec playwright install --with-deps chromium firefox
       - run: pnpm exec vitest run --no-file-parallelism
@@ -76,5 +76,11 @@ jobs:
           path: test-results/integrated
           if-no-files-found: warn
       - run: pnpm --filter @commerceos/worker exec node scripts/verify-stripe.mjs
+      - name: Build and inspect local runtime image (no push or deployment)
+        run: |
+          docker build --build-arg COMMIT_SHA=$(git rev-parse HEAD) -t commerceos:ci .
+          docker image inspect commerceos:ci --format 'IMAGE_ID={{.Id}} USER={{.Config.User}}'
+          docker run --rm --entrypoint node commerceos:ci --version
+          docker run --rm --entrypoint sh commerceos:ci -c 'test -f .runtime/apps/api/src/server.js && test ! -f .runtime/apps/api/src/review-local.js && test ! -f .runtime/apps/worker/src/test-provider.js'
       - run: pnpm audit --audit-level moderate
       - run: git diff --exit-code -- pnpm-lock.yaml
