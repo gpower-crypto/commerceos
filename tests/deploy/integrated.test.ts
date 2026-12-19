@@ -121,6 +121,11 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
    const financial=await page.getByRole("heading",{name:"Financial summary"}).boundingBox(),stock=await page.getByRole("heading",{name:"Order & stock"}).boundingBox();expect(financial!.y).toBeLessThan(stock!.y);
    await page.screenshot({path:"test-results/integrated/order-detail-mobile.png",fullPage:true});
+   await page.setViewportSize({width:1440,height:1000});
+   await page.getByRole("button",{name:"Orders",exact:true}).click();await page.getByRole("heading",{name:"Orders",exact:true}).waitFor();
+   await page.getByLabel("Search orders").fill("BAG-01");await page.getByRole("button",{name:new RegExp(data.number)}).click();
+   await page.getByRole("heading",{name:data.number,exact:true}).waitFor();await page.reload();await page.getByRole("heading",{name:data.number,exact:true}).waitFor();
+   await page.goBack();await page.getByLabel("Search orders").waitFor();expect(await page.getByLabel("Search orders").inputValue()).toBe("BAG-01");
   }finally{await operator.close();await finance.close();await browser.close();}
  },60000);
  it("serializes competing refund capacity and rejects stale or revoked dispatch",async()=>{
@@ -197,5 +202,16 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
   await runner.runOne(job.id);
   expect(refundCalls).toBe(before);
   const current=await detail(ids.operator,orderIdForBrowser);expect(current.payment?.heldMinor).toBe(1000);expect(current.refunds.find(r=>r.id===refundId)?.status).toBe("UNKNOWN");
+ },30000);
+ it("measures indexed order summary listing against 2 tenants and 1,000 orders each",async()=>{
+  for(const t of [ids.tenant,ids.foreignTenant]){
+   await pool.query("INSERT INTO catalog_skus(tenant_id,id,code,name,unit_price_minor) SELECT $1,gen_random_uuid(),'PERF-'||i,'Synthetic item '||i,1000+i FROM generate_series(1,50) AS i",[t]);
+   await pool.query("INSERT INTO inventory(tenant_id,sku_id,on_hand) SELECT tenant_id,id,100 FROM catalog_skus WHERE tenant_id=$1 AND code LIKE 'PERF-%'",[t]);
+   await pool.query("INSERT INTO orders(tenant_id,id,number,sku_id,quantity,unit_price_minor) SELECT s.tenant_id,gen_random_uuid(),'PERF-'||s.id||'-'||i,s.id,1,s.unit_price_minor FROM catalog_skus s CROSS JOIN generate_series(1,20) i WHERE s.tenant_id=$1 AND s.code LIKE 'PERF-%'",[t]);
+  }
+  const times:number[]=[];for(let i=0;i<21;i++){const start=performance.now(),r=await request(ids.operator,prefix+"/orders?search=PERF&stock=NONE&limit=25");const elapsed=performance.now()-start;expect(r.status).toBe(200);expect(r.body.items).toHaveLength(25);if(i)times.push(elapsed);}
+  times.sort((a,b)=>a-b);const p95=times[Math.ceil(times.length*.95)-1]!;
+  console.log("ORDER_LIST_P95_MS="+p95.toFixed(2)+"; sample=20; synthetic draft-only scale fixture, not full release performance test");
+  expect(p95).toBeLessThan(300);
  },30000);
 });
