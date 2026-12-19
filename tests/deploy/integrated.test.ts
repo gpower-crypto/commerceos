@@ -23,13 +23,14 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
  let server:Server,base:string;
  let checkout:CheckoutObservation|null=null,payment:PaymentObservation|null=null;
  const refunds:RefundObservation[]=[];
- let refundCalls=0,loseRefundResponse=false,orderIdForBrowser:string;
+ let refundCalls=0,loseRefundResponse=false,failBeforeRefund=false,orderIdForBrowser:string;
+ const refundKeys:string[]=[];
  const simulator:StripePort={
   async createCheckout(i,p){checkout=Checkout.parse({account,livemode:false,observedAt:new Date().toISOString(),expectedRevision:p.expectedRevision,kind:"CHECKOUT",sessionId:"cs_test_integrated",paymentIntentId:null,operationId:i.operationId,amountMinor:i.quantity*i.unitPriceMinor,currency:"USD",status:"open",url:"https://checkout.stripe.com/c/pay/cs_test_integrated"});return {kind:"OBSERVED",value:checkout};},
   async expireCheckout(){return {kind:"AMBIGUOUS",code:"NOT_IN_THIS_SCENARIO"};},
   async retrieveCheckout(_id,rev){return checkout?{kind:"OBSERVED",value:{...checkout,expectedRevision:rev}}:{kind:"AMBIGUOUS",code:"NOT_FOUND"};},
   async retrievePayment(_id,rev){return payment?{kind:"OBSERVED",value:{...payment,expectedRevision:rev}}:{kind:"AMBIGUOUS",code:"NOT_FOUND"};},
-  async createRefund(i,p){refundCalls++;const r=Refund.parse({account,livemode:false,observedAt:new Date().toISOString(),expectedRevision:p.expectedRevision,kind:"REFUND",refundId:"re_integrated_"+refundCalls,paymentIntentId:i.paymentIntentId,operationId:i.operationId,amountMinor:i.amountMinor,currency:"USD",status:"succeeded"});refunds.push(r);if(loseRefundResponse)return {kind:"AMBIGUOUS",code:"SIMULATED_RESPONSE_LOST"};return {kind:"OBSERVED",value:r};},
+  async createRefund(i,p){refundCalls++;refundKeys.push(p.key);if(failBeforeRefund){failBeforeRefund=false;return {kind:"AMBIGUOUS",code:"SIMULATED_PRE_ACCEPT_FAILURE"};}const r=Refund.parse({account,livemode:false,observedAt:new Date().toISOString(),expectedRevision:p.expectedRevision,kind:"REFUND",refundId:"re_integrated_"+refundCalls,paymentIntentId:i.paymentIntentId,operationId:i.operationId,amountMinor:i.amountMinor,currency:"USD",status:"succeeded"});refunds.push(r);if(loseRefundResponse)return {kind:"AMBIGUOUS",code:"SIMULATED_RESPONSE_LOST"};return {kind:"OBSERVED",value:r};},
   async retrieveRefund(id,rev){const r=refunds.find(x=>x.refundId===id);return r?{kind:"OBSERVED",value:{...r,expectedRevision:rev}}:{kind:"AMBIGUOUS",code:"NOT_FOUND"};},
   async listRefunds(_id,_cursor,rev){return {kind:"OBSERVED",value:{items:refunds.map(r=>({...r,expectedRevision:rev})),nextCursor:null}};},
   async findCheckoutByIntent(i){return {kind:"OBSERVED",value:{items:checkout?[{...checkout,expectedRevision:i.revision}]:[],nextCursor:null}};}
@@ -46,7 +47,7 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
  async function drain(){for(let i=0;i<30;i++){if(!await runner.runOne())return;}throw Error("Worker did not drain");}
  beforeAll(async()=>{
   await admin.query("CREATE SCHEMA "+schema);
-  for(const file of ["001_orders_stock.sql","002_payments_jobs.sql"])await pool.query(await readFile(new URL("../../packages/db/migrations/"+file,import.meta.url),"utf8"));
+  for(const file of ["001_orders_stock.sql","002_payments_jobs.sql","003_read_indexes.sql"])await pool.query(await readFile(new URL("../../packages/db/migrations/"+file,import.meta.url),"utf8"));
   await pool.query("INSERT INTO tenants VALUES($1,'Northstar'),($2,'Cedar')",[ids.tenant,ids.foreignTenant]);
   await pool.query("INSERT INTO users(id,issuer,subject,display_name) VALUES($1,'test','alex','Alex'),($2,'test','sam','Sam'),($3,'test','viewer','Taylor'),($4,'test','jordan','Jordan')",[ids.operator,ids.finance,ids.viewer,ids.foreignUser]);
   await pool.query("INSERT INTO memberships VALUES($1,$2,'operator'),($1,$2,'finance'),($1,$3,'finance'),($1,$4,'viewer'),($5,$6,'operator')",[ids.tenant,ids.operator,ids.finance,ids.viewer,ids.foreignTenant,ids.foreignUser]);
@@ -109,12 +110,16 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
    expect((await detail(ids.operator,orderIdForBrowser)).payment?.heldMinor).toBe(0);
    await page.getByRole("button",{name:"Refresh order"}).click();
    await page.getByText("Finance rejected the request.").waitFor();
+   await page.getByText("Rejected by",{exact:true}).waitFor();
+   await page.getByText("Finance rejection: Not approved for this test").waitFor();
+   expect(await page.getByRole("status").filter({hasText:"Refund request accepted"}).count()).toBe(0);
    await mkdir("test-results/integrated",{recursive:true});
    await page.screenshot({path:"test-results/integrated/order-detail-desktop.png",fullPage:true});
    const scan=await new AxeBuilder({page}).withTags(["wcag2a","wcag2aa","wcag21a","wcag21aa"]).analyze();
    expect(scan.violations.map(v=>v.id)).toEqual([]);
    await page.setViewportSize({width:320,height:720});
    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+   const financial=await page.getByRole("heading",{name:"Financial summary"}).boundingBox(),stock=await page.getByRole("heading",{name:"Order & stock"}).boundingBox();expect(financial!.y).toBeLessThan(stock!.y);
    await page.screenshot({path:"test-results/integrated/order-detail-mobile.png",fullPage:true});
   }finally{await operator.close();await finance.close();await browser.close();}
  },60000);
@@ -142,7 +147,40 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
   await domain.finish(fresh!,{kind:"DONE"});
   await pool.query("INSERT INTO memberships VALUES($1,$2,'finance')",[ids.tenant,ids.finance]);
  },30000);
+ it("retries the same immutable provider key only after complete read-back and fresh authorization",async()=>{
+  const before=refundCalls;loseRefundResponse=false;failBeforeRefund=true;
+  const requestResult=await request(ids.operator,prefix+"/orders/"+orderIdForBrowser+"/refunds","POST",{amountMinor:1000,reason:"OTHER",note:"Before-acceptance transport failure"});
+  expect(requestResult.status).toBe(201);const id=Receipt.parse(requestResult.body).resourceId;
+  const f=(await detail(ids.finance,orderIdForBrowser)).refunds.find(r=>r.id===id)!.approvalFingerprint;
+  const approval=await request(ids.finance,prefix+"/refunds/"+id+"/approve","POST",{fingerprint:f});expect(approval.status).toBe(202);const op=Receipt.parse(approval.body).operationId!;
+  const job=(await pool.query<{id:string}>("SELECT id FROM jobs WHERE operation_id=$1 AND kind='REFUND_SUBMIT'",[op])).rows[0]!;
+  await runner.runOne(job.id);expect(refundCalls-before).toBe(1);expect((await detail(ids.operator,orderIdForBrowser)).payment?.heldMinor).toBe(1000);
+  const first=(await pool.query("SELECT first_possible_submit_at,params_hash,provider_key FROM operations WHERE id=$1",[op])).rows[0];
+  await pool.query("UPDATE jobs SET next_run_at=clock_timestamp() WHERE id=$1",[job.id]);await runner.runOne(job.id);
+  expect(refundCalls-before).toBe(2);expect(refundKeys.at(-1)).toBe(refundKeys.at(-2));
+  expect((await pool.query("SELECT first_possible_submit_at,params_hash,provider_key FROM operations WHERE id=$1",[op])).rows[0]).toEqual(first);
+  const result=await detail(ids.operator,orderIdForBrowser);expect(result.refunds.find(r=>r.id===id)?.status).toBe("SUCCEEDED");expect(result.payment?.heldMinor).toBe(0);expect(result.payment?.refundedMinor).toBe(4000);
+ },30000);
+ it("filters and traverses tenant-bound keyset pages without losing microsecond-tied rows",async()=>{
+  const orderIds:string[]=[];
+  for(let i=0;i<5;i++){const r=await request(ids.operator,prefix+"/orders","POST",{skuId:ids.sku,quantity:1});expect(r.status).toBe(201);orderIds.push(Receipt.parse(r.body).resourceId);}
+  for(const [i,id] of orderIds.entries())await pool.query("UPDATE orders SET updated_at='2026-12-19T10:00:00.123456Z'::timestamptz + $2::int * interval '1 microsecond' WHERE id=$1",[id,i%2]);
+  const seen:string[]=[];let cursor:string|null=null;
+  do{const q=await request(ids.operator,prefix+"/orders?stock=NONE&search=BAG-01&limit=2"+(cursor?"&cursor="+encodeURIComponent(cursor):""));expect(q.status).toBe(200);expect(q.body.items.length).toBeLessThanOrEqual(2);for(const o of q.body.items){expect(o.stockStatus).toBe("NONE");seen.push(o.id);}cursor=q.body.nextCursor;}while(cursor&&seen.length<20);
+  expect(seen.sort()).toEqual(orderIds.sort());expect(new Set(seen).size).toBe(5);
+  const page=await request(ids.operator,prefix+"/orders?limit=1&stock=NONE"),key=page.body.nextCursor;expect(key).toBeTruthy();
+  expect((await request(ids.operator,prefix+"/orders?limit=1&stock=COMMITTED&cursor="+key)).status).toBe(400);
+  expect((await request(ids.foreignUser,"/api/v1/tenants/"+ids.foreignTenant+"/orders?stock=NONE&cursor="+key)).status).toBe(400);
+  expect((await request(ids.operator,prefix+"/orders?cursor=garbage")).status).toBe(400);
+  const p=await request(ids.operator,prefix+"/orders?payment=SUCCEEDED&refund=PARTIAL");expect(p.body.items.map((o:{id:string})=>o.id)).toEqual([orderIdForBrowser]);
+  const inv=await request(ids.operator,prefix+"/inventory?search=field");expect(inv.body.items).toHaveLength(1);
+  const rejected=await request(ids.finance,prefix+"/refunds?status=REJECTED&limit=1");expect(rejected.body.items[0].status).toBe("REJECTED");
+  const activity=await request(ids.operator,prefix+"/orders/"+orderIdForBrowser+"/activity?limit=1");expect(activity.body.nextCursor).toBeTruthy();
+  const later=await request(ids.operator,prefix+"/orders/"+orderIdForBrowser+"/activity?limit=1&cursor="+activity.body.nextCursor);expect(later.body.items[0].id).not.toBe(activity.body.items[0].id);
+  expect((await request(ids.operator,prefix+"/orders/"+orderIds[0]+"/activity?cursor="+activity.body.nextCursor)).status).toBe(400);
+ },30000);
  it("refuses a real DB dispatch beyond the safe retry horizon without releasing the hold",async()=>{
+  const before=refundCalls;
   const requested=await request(ids.operator,prefix+"/orders/"+orderIdForBrowser+"/refunds","POST",{amountMinor:1000,reason:"OTHER",note:"Horizon uncertainty fixture"});expect(requested.status).toBe(201);
   const refundId=Receipt.parse(requested.body).resourceId;
   const view=await detail(ids.finance,orderIdForBrowser),fingerprint=view.refunds.find(r=>r.id===refundId)!.approvalFingerprint;
@@ -157,7 +195,7 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
   expect(await domain.authorizeDispatch(claim!,op,work.context.paramsHash!,10000)).toBeNull();
   expect(await domain.finish(claim!,{kind:"RETRY",code:"FIXTURE_HORIZON",nextRunAt:new Date().toISOString()})).toBe(true);
   await runner.runOne(job.id);
-  expect(refundCalls).toBe(1);
+  expect(refundCalls).toBe(before);
   const current=await detail(ids.operator,orderIdForBrowser);expect(current.payment?.heldMinor).toBe(1000);expect(current.refunds.find(r=>r.id===refundId)?.status).toBe("UNKNOWN");
  },30000);
 });
