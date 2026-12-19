@@ -1,0 +1,30 @@
+{
+  "name": "commerceos",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.24.0",
+  "engines": {
+    "node": "24.24.0",
+    "pnpm": "10.24.0"
+  },
+  "scripts": {
+    "lint": "eslint packages tests",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "pnpm --filter @commerceos/contracts build",
+    "format": "prettier --write packages tests"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "eslint": "10.17.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.76.0",
+    "vitest": "4.1.12",
+    "prettier": "3.6.2",
+    "@playwright/test": "1.66.1",
+    "@axe-core/playwright": "4.14.1"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  }
+}

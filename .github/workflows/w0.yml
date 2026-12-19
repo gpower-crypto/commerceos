@@ -1,0 +1,36 @@
+name: W0 contract checks
+on:
+  pull_request:
+    branches: [integration/v1, main]
+  push:
+    branches: [work/W0-bootstrap]
+concurrency:
+  group: w0-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - run: npm install --global pnpm@10.24.0
+      - run: test -f pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - name: Verify compiled shared package from actual downstream workspace
+        run: pnpm --filter @commerceos/api exec node --input-type=module -e 'import { OrderDetail, routes, DispatchGrant, OperationContext, VerifiedEventHint } from "@commerceos/contracts"; if (!OrderDetail || !routes.checkout || !DispatchGrant || !OperationContext || !VerifiedEventHint) process.exit(1)'
+      - name: Assert exact installed Stripe SDK and API version
+        run: pnpm --filter @commerceos/worker exec node scripts/verify-stripe.mjs
+      - run: pnpm audit --audit-level moderate
+      - name: Confirm frozen install did not modify lockfile
+        run: git diff --exit-code -- pnpm-lock.yaml

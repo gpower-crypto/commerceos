@@ -1,0 +1,12 @@
+{
+  "name": "@commerceos/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@commerceos/contracts": "workspace:*",
+    "@commerceos/domain": "workspace:*",
+    "@commerceos/db": "workspace:*",
+    "stripe": "23.4.0"
+  }
+}
