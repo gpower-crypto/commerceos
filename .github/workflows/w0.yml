@@ -14,25 +14,30 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, resolved in bootstrap run
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
       - run: npm install --global pnpm@10.24.0
       - run: test -f pnpm-lock.yaml
+      - name: Temporary W0 lockfile regeneration (not a freeze pass)
+        if: github.ref == 'refs/heads/work/W0-bootstrap'
+        run: |
+          pnpm install --lockfile-only --no-frozen-lockfile
+          echo W0_LOCKFILE_BEGIN
+          cat pnpm-lock.yaml
+          echo W0_LOCKFILE_END
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
       - name: Verify compiled shared package from actual downstream workspace
-        run: pnpm --filter @commerceos/api exec node --input-type=module -e 'import { OrderDetail, routes } from "@commerceos/contracts"; if (!OrderDetail || !routes.checkout) process.exit(1)'
-      - name: Record exact installed Stripe SDK API version
-        run: pnpm --filter @commerceos/worker exec node --input-type=module -e 'import Stripe from "stripe"; console.log("STRIPE_API_VERSION=" + Stripe.API_VERSION); if (!Stripe.API_VERSION) process.exit(1)'
-      - run: pnpm audit --audit-level high
-      - name: Report moderate findings for triage (high/critical gate above remains mandatory)
-        run: pnpm audit --audit-level moderate || true
+        run: pnpm --filter @commerceos/api exec node --input-type=module -e 'import { OrderDetail, routes, DispatchGrant, OperationContext, VerifiedEventHint } from "@commerceos/contracts"; if (!OrderDetail || !routes.checkout || !DispatchGrant || !OperationContext || !VerifiedEventHint) process.exit(1)'
+      - name: Assert exact installed Stripe SDK and API version
+        run: pnpm --filter @commerceos/worker exec node scripts/verify-stripe.mjs
+      - run: pnpm audit --audit-level moderate
       - name: Confirm frozen install did not modify lockfile
         run: git diff --exit-code -- pnpm-lock.yaml
