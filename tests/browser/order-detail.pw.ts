@@ -1,7 +1,7 @@
 import {test,expect} from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 test("operator refund request, finance decision, and uncertainty",async({page})=>{
- await page.goto("/");
+ await page.goto("/preview.html");
  await expect(page.getByRole("heading",{name:"CO-1041"})).toBeVisible();
  await page.getByRole("button",{name:"Request refund"}).click();
  const dialog=page.getByRole("dialog");await expect(dialog).toBeVisible();
@@ -28,7 +28,7 @@ test("operator refund request, finance decision, and uncertainty",async({page})=
  await expect(page.getByText("Field bag",{exact:true})).toHaveCount(0);
 });
 test("responsive, keyboard and accessibility checkpoint",async({page},testInfo)=>{
- await page.goto("/");
+ await page.goto("/preview.html");
  await page.keyboard.press("Tab");
  await expect(page.getByRole("link",{name:"Skip to order details"})).toBeFocused();
  await page.getByRole("button",{name:"Request refund"}).click();
