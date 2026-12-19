@@ -14,6 +14,7 @@ export const sessions={
  dualRole:Session.parse({...session,tenants:[{...session.tenants[0],roles:["operator","finance"]}]}),
  switchable:Session.parse({...session,tenants:[...session.tenants,{id:ids.foreignTenant,name:"Cedar",roles:["viewer"]}]})
 };
+export const foreignSeed={tenantId:ids.foreignTenant,catalog:{id:foreignIds.sku,code:"CED-01",name:"Cedar field kit",unitPriceMinor:4500,currency:"USD",onHand:5},draftOrder:{id:foreignIds.order,quantity:1}} as const;
 const noActions={reserve:false,cancel:false,startCheckout:false,requestRefund:false,reconcile:false};
 function roleOrder(order:Detail,role:Role):Detail{
  return OrderDetail.parse({...order,capabilities:role==="operator"?order.capabilities:{...noActions,reconcile:role==="finance"&&order.payment!==null},payment:order.payment?{...order.payment,checkoutUrl:role==="operator"?order.payment.checkoutUrl:null}:null,refunds:order.refunds.map(r=>({...r,approvalFingerprint:role==="finance"&&r.status==="REQUESTED"&&r.requester.id!==ids.finance?fingerprint:null}))});
@@ -32,7 +33,7 @@ export const approvalsByRole={finance:financeApproval,operator:operatorApproval,
 const detail=(summary:typeof approval)=>RefundDetail.parse({...summary,order:{id:ids.order,number:"CO-1041",totalMinor:10000,currency:"USD"},payment:orders.requested.payment});
 export const refundDetails={finance:detail(financeApproval),operator:detail(operatorApproval),viewer:detail(viewerApproval),selfApprover:detail(selfApproval)};
 function summary(o:Detail){
- const refundStatus=o.attention?"ATTENTION":o.refunds.some(r=>["APPROVED","SUBMITTING","PENDING","UNKNOWN"].includes(r.status))?"IN_PROGRESS":o.refunds.some(r=>r.status==="REQUESTED")?"REQUESTED":o.payment?.refundedMinor?o.payment.refundedMinor===o.payment.capturedMinor?"FULL":"PARTIAL":"NONE";
+ const refundStatus=(o.payment?.reviewRequired||o.refunds.some(r=>r.attention!==null))?"ATTENTION":o.refunds.some(r=>["APPROVED","SUBMITTING","PENDING","UNKNOWN"].includes(r.status))?"IN_PROGRESS":o.refunds.some(r=>r.status==="REQUESTED")?"REQUESTED":o.payment?.refundedMinor?o.payment.refundedMinor===o.payment.capturedMinor?"FULL":"PARTIAL":"NONE";
  return OrderSummary.parse({id:o.id,number:o.number,sku:o.sku,quantity:o.quantity,totalMinor:o.totalMinor,currency:o.currency,status:o.status,stockStatus:o.reservation?.status??"NONE",paymentStatus:o.payment?.status??"NOT_STARTED",refundStatus,attention:o.attention,updatedAt:o.updatedAt});
 }
 export const pages={
