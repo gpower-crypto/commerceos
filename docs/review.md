@@ -1,6 +1,6 @@
 # CommerceOS — first-release design review
-Status: PROPOSED · 2026-12-19 · Owner: Mohan Krishna (system decisions)
-No application implementation authorized until this review is approved. Scope: synthetic merchants, sandbox payments only. Main remains unchanged.
+Status: APPROVED WITH IMPLEMENTATION CLARIFICATIONS · 2026-12-19 · Owner: Mohan Krishna (system decisions)
+Owner explicitly approved D01–D12 on 2026-12-19, subject to the binding clarifications below. W0 authorized; W1–W4 authorized only after shared prerequisites verified and independently reviewed. Release approval remains separate. Scope: synthetic merchants, sandbox payments only.
 
 ## Read in this order
 1. [Sources and evidence](sources.md)
@@ -10,7 +10,7 @@ No application implementation authorized until this review is approved. Scope: s
 5. [Work orders](work-orders.md)
 6. [Acceptance and release runbook](acceptance.md)
 
-## Decision register (all proposals, not approvals)
+## Decision register (approved D01–D12)
 | ID | Recommended decision | Consequence |
 |---|---|---|
 | D01 | One SKU line per order, one location, seeded catalog, USD only; no storefront/catalog editing/fulfillment | Focus on financial and stock correctness. |
@@ -26,7 +26,15 @@ No application implementation authorized until this review is approved. Scope: s
 | D11 | Performance/accessibility/release targets as specified in acceptance.md; no live transactions or public open registration | Realistic quality evidence, not production scale claims. |
 | D12 | Keep refund uncertainty conservative: automatic same-key retry only within 20h of first possible submission; after that read-only reconciliation and operator escalation | No automatic duplicate side effects beyond provider idempotency window. |
 
-Approve D01–D12 or supply changes; changes to shared contracts require architect review and a fixture update. Architecture freeze is the first milestone, not a reason for additional planning cycles. Work orders are proposed until then.
+D01–D12 approved. Changes to shared contracts require architect review and a fixture update; consequential deviations require owner approval. W0 finalizes the implementation choices below.
 
 ## Release completion
 First release ends when the full-stack V9 evidence and product gates are actually demonstrated on a clean deployed sandbox. No claim of existing implementation, accessibility certification, or production scale. Do not modify V9 or build other applications in this repo. AI evidence is a separate decision after v1.
+## Owner approval and binding implementation clarifications — 2026-12-19
+- W0 finalizes managed authentication provider, session implementation, executable shared contracts, exact dependency versions and deployment budget.
+- Normal Checkout creation must be responsive: persist intent and job first, then attempt execution immediately within the request using the same fenced claim/runner as scheduled recovery. Bounded response; if unresolved return 202 and poll, no additional infrastructure.
+- Revalidate lease ownership, immutable intent, current business eligibility, provider key and safe retry horizon before every external mutation. Stale workers must not dispatch after lost lease or safe horizon; reconcile instead.
+- W3 delivers a high-fidelity working order-detail vertical slice first, with genuine product design and interaction quality, reviewed before propagating visual system across other screens.
+- Essential correctness, security, reliability and accessibility gates remain mandatory; additional benchmarks, documentation and verification must be proportional to V9 evidence and employment value.
+- Controlled AI remains a separate increment following deterministic refund verification. No scope expansion or reopened research.
+- Maintain distinct branches, independent review, evidence and owner release approval. No implementation branch dispatch before W0 verified. 
