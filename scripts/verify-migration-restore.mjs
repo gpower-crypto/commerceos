@@ -7,9 +7,10 @@ import {randomUUID,createHash} from "node:crypto";
 const root=new URL(process.env.TEST_DATABASE_URL??"");
 if(root.pathname!=="/commerceos_test"||!["localhost","127.0.0.1"].includes(root.hostname))throw Error("Disposable local test database required");
 const suffix=randomUUID().replaceAll("-","").slice(0,12),source="cos_migrate_"+suffix,restored="cos_restore_"+suffix;
-const temp=mkdtempSync(join(tmpdir(),"commerceos-restore-")),dump=join(temp,"backup.dump");
+const temp=mkdtempSync(join(tmpdir(),"commerceos-restore-")),container=process.env.PG16_CONTAINER_ID;
+const dump=container?"/tmp/commerceos-"+suffix+".dump":join(temp,"backup.dump");
 function url(name){const x=new URL(root);x.pathname="/"+name;return x.href;}
-function run(cmd,args,env=process.env){const r=spawnSync(cmd,args,{env,encoding:"utf8",maxBuffer:8*1024*1024});if(r.status!==0)throw Error(cmd+" failed: "+(r.stderr??"").slice(-1500));return (r.stdout??"").trim();}
+function run(cmd,args,env=process.env){if(container&&["psql","pg_dump","pg_restore"].includes(cmd)){args=["exec",container,cmd,...args.map(arg=>{const prefix=arg.startsWith("--dbname=")?"--dbname=":"";const value=arg.slice(prefix.length);if(!value.startsWith("postgresql://"))return arg;const u=new URL(value);u.hostname="127.0.0.1";u.port="5432";return prefix+u.href;})];cmd="docker";}const r=spawnSync(cmd,args,{env,encoding:"utf8",maxBuffer:8*1024*1024});if(r.status!==0)throw Error(cmd+" failed: "+(r.stderr??"").slice(-1500));return (r.stdout??"").trim();}
 const sql=(db,query)=>run("psql",[url(db),"-X","-q","-v","ON_ERROR_STOP=1","-At","-c",query]);
 const migrations=["001_orders_stock.sql","002_payments_jobs.sql","003_read_indexes.sql","004_audit_integrity.sql","005_membership_lock.sql"];
 const tenant="10000000-0000-4000-8000-000000000001",user="20000000-0000-4000-8000-000000000001",sku="30000000-0000-4000-8000-000000000001",order="40000000-0000-4000-8000-000000000001",payment="50000000-0000-4000-8000-000000000001",refund="60000000-0000-4000-8000-000000000001",op="70000000-0000-4000-8000-000000000001";
@@ -20,6 +21,7 @@ const hash=(v)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const refundHash=hash(["commerceos/stripe/v1","REFUND_SUBMIT",op,"pi_restore",3000,"USD"]);
 const checkoutHash=hash(["commerceos/stripe/v1","CHECKOUT_CREATE",checkoutOp,tenant,order,"Field bag",1,10000,"USD",expiry,"pmc_fixture",returnUrl,returnUrl]);
 try{
+ if(!/\b16\./.test(run("pg_dump",["--version"]))||!/\b16\./.test(run("pg_restore",["--version"])))throw Error("PostgreSQL 16 client utilities required");
  sql("commerceos_test","CREATE DATABASE "+source);sql("commerceos_test","CREATE DATABASE "+restored);
  // Reproduce the previous additive migration state using the same migration runner in a temp directory.
  const migrationDir=join(temp,"migrations");run("mkdir",["-p",migrationDir,join(temp,"scripts")]);
@@ -63,5 +65,6 @@ try{
  if(process.env.PREVIOUS_RUNTIME_DIR)console.log(run("node",["scripts/verify-previous-runtime.mjs"],{...process.env,DATABASE_URL:url(restored)}));
 }finally{
  for(const name of [restored,source])try{sql("commerceos_test","DROP DATABASE IF EXISTS "+name+" WITH (FORCE)");}catch{console.error("Disposable cleanup failed: "+name);}
+ if(container)try{run("docker",["exec",container,"rm","-f",dump]);}catch{/* disposable service cleanup */}
  rmSync(temp,{recursive:true,force:true});
 }
