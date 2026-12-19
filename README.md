@@ -1,15 +1,44 @@
 # CommerceOS
 
-Merchant operations workbench: reserve stock, process sandbox Checkout and independently approve/reconcile a partial refund. Synthetic data and sandbox only. No live funds.
+Merchant operations console: reserve stock, process sandbox Checkout, request and independently approve partial refunds, and reconcile uncertain outcomes. Synthetic data and sandbox only. No live funds or authorized cloud expenditure.
 
-**Status: approved design; W0 bootstrap under review.** No functional application yet. See [approved review](docs/review.md), [W0 implementation baseline](docs/w0-baseline.md), [contract spec](docs/contracts/v1.md), [work orders](docs/work-orders.md), [release gates](docs/acceptance.md), [AGENTS.md](AGENTS.md).
+**Development candidate — draft workstreams; not a release.** The integrated CI workflow assembles pinned, unmerged W1–W3 commits on the W4 checkout. Do not merge or push from a local review checkout. Independent review and owner merge/release approval remain required.
 
-## W0 developer setup
+## Start the local product review (no credentials)
 
-Install Node 24.24.0 and pnpm 10.24.0 (e.g. npm install --global pnpm@10.24.0). Clone repository and switch to approved W0/integration commit. 
-- Normal: pnpm install --frozen-lockfile
-- During initial bootstrap only, if lockfile absent: pnpm install --lockfile-only, inspect and commit lockfile via reviewed PR; then pnpm install --frozen-lockfile. Do not hand-author a lockfile.
-- pnpm lint; pnpm typecheck; pnpm test; pnpm build; pnpm audit --audit-level high.
-- Shared schemas in packages/contracts/src, deterministic synthetic fixtures in tests/fixtures, schema and timing tests in tests/contracts.test.ts.
+Requirements: Git, Node 24.24.0, pnpm 10.24.0, Docker with Compose. Install pnpm using npm install --global pnpm@10.24.0.
 
-Application start, PostgreSQL migration/seed, actual Stripe sandbox, browser suite and deploy commands will be implemented by W1–W4. Do not interpret these bootstrap tests as application release tests. Workstream dispatch blocked until W0 lockfile, checks, contract review and independent review pass. No live credentials, no provisioned cloud resources.
+In a fresh clone:
+
+```sh
+git clone https://github.com/gpower-crypto/commerceos.git
+cd commerceos
+git fetch origin
+git switch --detach origin/work/W4-delivery
+node scripts/assemble-review.mjs
+docker compose up -d --wait db
+pnpm install --frozen-lockfile
+node scripts/local-build.mjs
+node scripts/start-review.mjs
+```
+
+Open http://127.0.0.1:4173 in a browser. The sign-in page explicitly offers simulated test identities. Choose Alex (operator), Sam (finance), Taylor (viewer) or Jordan (foreign tenant). Use separate browser profiles/incognito windows for operator and finance. Alex can also switch to Cedar as a viewer. Five seeded orders include draft, reserved, checkout, paid and refund states. Use the real application to create an order, reserve stock, open simulated Checkout, confirm payment, request a refund and approve it in the separate finance profile. The review harness uses actual PostgreSQL, HTTP, cookies, session middleware, durable jobs and frontend; external Google and Stripe are **simulated**. No real credentials or card data. The harness binds only to loopback and the disposable DB. Stop it with Ctrl+C and run docker compose down. Never run this harness against the persistent sandbox database.
+
+## Run local tests
+
+With the assembled candidate and disposable DB running:
+
+```sh
+pnpm exec playwright install chromium firefox
+node scripts/run-local-tests.mjs
+```
+
+This runs the same build and deterministic test suite as CI. For the migration/restore rehearsal, install matching PostgreSQL 16 client tools (psql, pg_dump, pg_restore) and run node scripts/run-local-tests.mjs --restore. Do not run the review server and the automated suite concurrently (both use loopback port 4173).
+
+## Actual external sandbox
+
+Follow [integrated local runtime](docs/runbook/integrated-local.md) and [Stripe/Google verification](docs/runbook/sandbox-verification.md). Use the separate persistent Compose sandbox database; configure credentials locally only. Real runtime fails closed without valid sandbox credentials, configuration and migrations. Never paste credentials into chat or GitHub. No paid services are authorized.
+
+## Design and evidence
+
+[Approved review](docs/review.md) · [Contracts](docs/contracts/v1.md) · [Work orders](docs/work-orders.md) · [Acceptance gates](docs/acceptance.md) · [AGENTS.md](AGENTS.md). Current integrated CI evidence and limitations are recorded on draft PRs #8–#11. No release acceptance is inferred from simulator results.
