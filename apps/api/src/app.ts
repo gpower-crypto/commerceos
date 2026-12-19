@@ -47,7 +47,7 @@ export function createApp(config:AppConfig){
  for(const decision of ["approve","reject","withdraw"] as const)app.post(p+"/refunds/:id/"+decision,async(req,res)=>{const a=await mutation(req,res);res.status(decision==="approve"?202:200).json(await config.commands.decideRefund(a.actor,id(req),a.key,decision,req.body));});
  app.post(p+"/orders/:id/reconcile",async(req,res)=>{const a=await mutation(req,res);res.status(202).json(await config.commands.requestReconciliation(a.actor,id(req),a.key));});
  app.use("/api",(_req,res)=>res.status(404).json({error:{code:"NOT_FOUND",message:"Resource not found",requestId:String(res.getHeader("X-Request-Id")),retryable:false}}));
- if(config.staticDir){const directory=config.staticDir;app.use(express.static(directory,{index:"index.html",dotfiles:"deny"}));app.get("/orders/:id",(_req,res)=>res.sendFile("index.html",{root:directory}));}
+ if(config.staticDir){const directory=config.staticDir;app.use(express.static(directory,{index:"index.html",dotfiles:"deny"}));app.get(["/orders/:id","/inventory","/refunds"],(_req,res)=>res.sendFile("index.html",{root:directory}));}
  app.use((err:unknown,_req:Request,res:Response,_next:NextFunction)=>{
   const bad=err instanceof Error&&err.name==="ZodError",json=err instanceof SyntaxError;
   const code=err instanceof DomainError?err.code:bad?"VALIDATION_ERROR":json?"MALFORMED_JSON":"INTERNAL_ERROR";
