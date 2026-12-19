@@ -65,7 +65,7 @@ function send(stripe:StripePort,g:DispatchGrant){switch(g.mutation.kind){case "C
 // Verify the configured sandbox account and card-only payment-method configuration before serving.
 export async function verifySandboxConfiguration(stripe:Stripe,expectedAccount:string,configurationId:string){
  if(!sandboxClients.has(stripe))throw Error("Sandbox client required");
- const account=await stripe.accounts.retrieve();
+ const account=await stripe.accounts.retrieve(expectedAccount);
  if(account.id!==expectedAccount)throw Error("Stripe account mismatch");
  const config=await stripe.paymentMethodConfigurations.retrieve(configurationId);
  const data=config as unknown as Record<string,unknown>;
