@@ -34,7 +34,7 @@ jobs:
         run: |
           git config user.email integration-ci@example.invalid
           git config user.name integration-ci
-          git merge --no-edit 55cb35c04e7d6819a49e901156995b5c27df2018
+          git merge --no-edit 4ace550da0026571240b0a6ae128f84f86c41d2f
           git merge --no-edit 5a05f3d33ff376a43b6da5f16768a4cb4cc000f5
           git merge --no-edit 6bf5c77427cfa7ef17a520dcadc0e16e915d49fa
           git log -5 --oneline
@@ -84,5 +84,6 @@ jobs:
           docker image inspect commerceos:ci --format 'IMAGE_ID={{.Id}} USER={{.Config.User}}'
           docker run --rm --entrypoint node commerceos:ci --version
           docker run --rm --entrypoint sh commerceos:ci -c 'test -f .runtime/apps/api/src/server.js && test ! -f .runtime/apps/api/src/review-local.js && test ! -f .runtime/apps/worker/src/test-provider.js'
+      - run: node scripts/scan-secrets.mjs
       - run: pnpm audit --audit-level moderate
       - run: git diff --exit-code -- pnpm-lock.yaml
