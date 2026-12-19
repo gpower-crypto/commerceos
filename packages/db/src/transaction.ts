@@ -15,7 +15,7 @@ export async function tx<T>(pool:Pool,fn:(db:DB)=>Promise<T>):Promise<T>{
 }
 export async function member(db:DB,a:ActorContext):Promise<Role[]>{
  Id.parse(a.actorId);Id.parse(a.tenantId);
- const q=await db.query<{role:Role}>("SELECT m.role FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=$1 AND m.user_id=$2 AND u.active FOR SHARE OF m,u",[a.tenantId,a.actorId]);
+ const q=await db.query<{role:Role}>("SELECT role FROM lock_active_membership($1,$2)",[a.tenantId,a.actorId]);
  if(!q.rowCount)throw new DomainError("NOT_FOUND");return q.rows.map(r=>r.role);
 }
 export function requireRole(roles:Role[],role:Role){if(!roles.includes(role))throw new DomainError("FORBIDDEN");}
