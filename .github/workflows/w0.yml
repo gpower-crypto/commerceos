@@ -4,6 +4,9 @@ on:
     branches: [integration/v1, main]
   push:
     branches: [work/W0-bootstrap]
+concurrency:
+  group: w0-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -22,6 +25,18 @@ jobs:
             pnpm install --lockfile-only
             echo "W0_LOCKFILE_GENERATED=1" >> "$GITHUB_ENV"
           fi
+      - name: Record generated lockfile for repository handoff
+        if: env.W0_LOCKFILE_GENERATED == '1'
+        run: |
+          echo W0_LOCKFILE_BEGIN
+          cat pnpm-lock.yaml
+          echo W0_LOCKFILE_END
+      - name: Registry version evidence for owning workstreams
+        run: |
+          for pkg in express pg express-session connect-pg-simple openid-client stripe react react-dom vite react-router @tanstack/react-query @radix-ui/react-dialog @radix-ui/react-dropdown-menu @testing-library/react @testing-library/user-event @playwright/test @axe-core/playwright @vitejs/plugin-react @types/express @types/pg @types/express-session @types/connect-pg-simple @types/react @types/react-dom eslint typescript-eslint vitest zod; do
+            printf '%s ' "$pkg"
+            npm view "$pkg" version
+          done
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
