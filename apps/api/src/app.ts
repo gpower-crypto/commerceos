@@ -10,17 +10,22 @@ import {DomainError} from "../../../packages/domain/src/errors.js";
 
 export type Identity={userId:string;csrfToken:string};
 export type IdentityProvider={resolve(req:Request):Promise<Identity|null>;logout(req:Request,res:Response):Promise<void>};
-export type AppConfig={origin:string;staticDir?:string;identity:IdentityProvider;commands:CommerceCommands;reads:CommerceReads;immediateCheckout?:(jobId:string)=>Promise<void>;webhook?:(raw:Buffer,signature:string)=>Promise<{status:200|400|503}>};
+export type AppConfig={origin:string;staticDir?:string;maintenance?:boolean;commit?:string;mutationLimit?:number;identity:IdentityProvider;commands:CommerceCommands;reads:CommerceReads;immediateCheckout?:(jobId:string)=>Promise<void>;webhook?:(raw:Buffer,signature:string)=>Promise<{status:200|400|503}>};
 function secureEqual(a:string,b:string){const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y);}
 export function createApp(config:AppConfig){
  const app=express();app.disable("x-powered-by");
+ const limits=new Map<string,{count:number;until:number}>();
+ function rateLimit(userId:string){const now=Date.now(),max=config.mutationLimit??120;for(const [id,entry] of limits)if(entry.until<=now)limits.delete(id);const current=limits.get(userId);if(current&&current.count>=max)throw new DomainError("RATE_LIMITED");if(!current&&limits.size>=10000)throw new DomainError("RATE_LIMITED");if(current)current.count++;else limits.set(userId,{count:1,until:now+60000});}
+ app.get("/health/live",(_req,res)=>res.set("Cache-Control","no-store").json({status:"ok",commit:config.commit??"local"}));
+ app.get("/health/ready",async(_req,res)=>{try{const q=await config.commands.pool.query<{count:string}>("SELECT count(*) FROM schema_migrations WHERE name IN ('001_orders_stock.sql','002_payments_jobs.sql','003_read_indexes.sql','004_audit_integrity.sql')");if(Number(q.rows[0]?.count)!==4)throw Error("Schema not ready");res.set("Cache-Control","no-store").json({status:"ready",schemaVersion:4,commit:config.commit??"local"});}catch{res.set("Cache-Control","no-store").status(503).json({status:"not_ready"});}});
  app.use((_req,res,next)=>{res.set({"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin","X-Frame-Options":"DENY","X-Request-Id":randomUUID()});next();});
  if(config.webhook)app.post("/webhooks/stripe",express.raw({type:"application/json",limit:"256kb"}),async(req,res)=>{const signature=req.get("stripe-signature");if(!Buffer.isBuffer(req.body)||!signature){res.sendStatus(400);return;}const out=await config.webhook!(req.body,signature);res.status(out.status).json(out.status===200?{received:true}:{error:"Webhook not accepted"});});
  app.use(express.json({limit:"32kb"}));
  async function identity(req:Request){const i=await config.identity.resolve(req);if(!i)throw new DomainError("UNAUTHENTICATED");return i;}
  async function actor(req:Request,res:Response):Promise<ActorContext>{const i=await identity(req);return {tenantId:validId(req.params.tenantId),actorId:i.userId,roles:[],requestId:String(res.getHeader("X-Request-Id"))};}
  async function mutation(req:Request,res:Response){
-  const i=await identity(req);if(!req.is("application/json"))throw new DomainError("VALIDATION_ERROR");const headers=MutationHeaders.safeParse(req.headers);if(!headers.success||headers.data.origin!==config.origin||!secureEqual(headers.data["x-csrf-token"],i.csrfToken))throw new DomainError("CSRF_INVALID");
+  const i=await identity(req);if(config.maintenance)throw new DomainError("TEMPORARILY_UNAVAILABLE");if(!req.is("application/json"))throw new DomainError("VALIDATION_ERROR");const headers=MutationHeaders.safeParse(req.headers);if(!headers.success||headers.data.origin!==config.origin||!secureEqual(headers.data["x-csrf-token"],i.csrfToken))throw new DomainError("CSRF_INVALID");
+  rateLimit(i.userId);
   return {actor:{tenantId:validId(req.params.tenantId),actorId:i.userId,roles:[] as ActorContext["roles"],requestId:String(res.getHeader("X-Request-Id"))},key:headers.data["idempotency-key"]};
  }
  const id=(req:Request)=>validId(req.params.id);
@@ -49,9 +54,9 @@ export function createApp(config:AppConfig){
  app.use("/api",(_req,res)=>res.status(404).json({error:{code:"NOT_FOUND",message:"Resource not found",requestId:String(res.getHeader("X-Request-Id")),retryable:false}}));
  if(config.staticDir){const directory=config.staticDir;app.use(express.static(directory,{index:"index.html",dotfiles:"deny"}));app.get(["/orders/:id","/inventory","/refunds"],(_req,res)=>res.sendFile("index.html",{root:directory}));}
  app.use((err:unknown,_req:Request,res:Response,_next:NextFunction)=>{
-  const bad=err instanceof Error&&err.name==="ZodError",json=err instanceof SyntaxError;
+  const bad=err instanceof Error&&(err.name==="ZodError"||("type" in err&&err.type==="entity.too.large")),json=err instanceof SyntaxError;
   const code=err instanceof DomainError?err.code:bad?"VALIDATION_ERROR":json?"MALFORMED_JSON":"INTERNAL_ERROR";
-  const status=errorStatuses[code];res.status(status).json(ApiError.parse({error:{code,message:code==="INTERNAL_ERROR"?"Request could not be completed":code.toLowerCase().replaceAll("_"," "),requestId:String(res.getHeader("X-Request-Id")),retryable:status===503,...(err instanceof DomainError?{details:err.details}:{})}}));
+  const status=errorStatuses[code];if(status===429)res.set("Retry-After","60");res.status(status).json(ApiError.parse({error:{code,message:code==="INTERNAL_ERROR"?"Request could not be completed":code.toLowerCase().replaceAll("_"," "),requestId:String(res.getHeader("X-Request-Id")),retryable:status===503,...(err instanceof DomainError?{details:err.details}:{})}}));
  });
  return app;
 }
