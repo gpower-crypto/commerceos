@@ -1,0 +1,38 @@
+name: W0 contract checks
+on:
+  pull_request:
+    branches: [integration/v1, main]
+  push:
+    branches: [work/W0-bootstrap]
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - run: npm install --global pnpm@10.24.0
+      - name: Bootstrap lockfile if absent (does not pass freeze gate)
+        run: |
+          if [ ! -f pnpm-lock.yaml ]; then
+            pnpm install --lockfile-only
+            echo "W0_LOCKFILE_GENERATED=1" >> "$GITHUB_ENV"
+          fi
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - run: pnpm audit --audit-level high
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: w0-lockfile
+          path: pnpm-lock.yaml
+          if-no-files-found: error
+      - name: Freeze requires a committed lockfile
+        run: test "${W0_LOCKFILE_GENERATED:-0}" = "0"
