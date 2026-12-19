@@ -62,7 +62,7 @@ describe.skipIf(!url)("tenant endpoint matrix and HTTP security — actual Postg
   expect((await call(prefix+"/orders/not-a-uuid")).body.error.code).toBe("INVALID_ID");
   const headers={...auth(ids.operator),"content-type":"application/json",origin,"idempotency-key":randomUUID(),"x-csrf-token":token};
   const malformed=await fetch(origin+prefix+"/orders",{method:"POST",headers,body:"{"});expect(malformed.status).toBe(400);expect((await malformed.json()).error.code).toBe("MALFORMED_JSON");
-  const large=await fetch(origin+prefix+"/orders",{method:"POST",headers,body:JSON.stringify({x:"a".repeat(35000)})});expect(large.status).toBe(400);
+  const large=await fetch(origin+prefix+"/orders",{method:"POST",headers,body:JSON.stringify({x:"a".repeat(35000)})});expect(large.status).toBe(422);expect((await large.json()).error.code).toBe("VALIDATION_ERROR");
   let limited=false;for(let i=0;i<45;i++){const res=await call(prefix+"/orders","POST",{skuId:foreignSku,quantity:1});if(res.status===429){expect(res.headers.get("retry-after")).toBe("60");limited=true;break;}expect(res.status).toBe(404);}expect(limited).toBe(true);
   const read=await call(prefix+"/orders");expect(read.status).toBe(200);expect(read.body.items).toEqual([]);expect(read.headers.get("cache-control")).toBe("no-store");
  });
