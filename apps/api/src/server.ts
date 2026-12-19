@@ -40,10 +40,10 @@ try{
   const auth=await googleIdentity(pool,{origin,clientId:required("GOOGLE_CLIENT_ID"),clientSecret:required("GOOGLE_CLIENT_SECRET"),sessionSecret:required("SESSION_SECRET"),secure});
   const server=express();server.disable("x-powered-by");
   if(secure)server.set("trust proxy",1);
-  server.use((_req,res,next)=>{res.set("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://accounts.google.com");next();});
+  server.use((_req,res,next)=>{if(secure)res.set("Strict-Transport-Security","max-age=31536000");res.set("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://accounts.google.com");next();});
   // Webhook handler does not use session identity. No fake identity adapter in this entry.
   server.use(auth.router);
-  server.use(createApp({origin,maintenance:process.env.COMMERCEOS_MAINTENANCE==="1",commit:process.env.COMMERCEOS_COMMIT??"local",identity:auth.identity,commands:new CommerceCommands(pool,{account,origin,paymentMethodConfiguration}),reads:new CommerceReads(pool),staticDir:resolve("apps/web/dist"),immediateCheckout:async id=>{await runner.runOne(id,true);},webhook:(raw,signature)=>ingestStripeWebhook({raw,signature,secret:webhookSecret,account,stripe,inbox:durable})}));
+  server.use(createApp({origin,logRequests:true,maintenance:process.env.COMMERCEOS_MAINTENANCE==="1",commit:process.env.COMMERCEOS_COMMIT??"local",identity:auth.identity,commands:new CommerceCommands(pool,{account,origin,paymentMethodConfiguration}),reads:new CommerceReads(pool),staticDir:resolve("apps/web/dist"),immediateCheckout:async id=>{await runner.runOne(id,true);},webhook:(raw,signature)=>ingestStripeWebhook({raw,signature,secret:webhookSecret,account,stripe,inbox:durable})}));
   const port=Number(process.env.PORT??4173);
   const listener=server.listen(port,process.env.HOST??"127.0.0.1",()=>console.log(JSON.stringify({level:"info",service:"api",commit:process.env.COMMERCEOS_COMMIT??"local",event:"listening",port})));
   const stop=()=>listener.close(()=>{auth.close();void pool.end();});process.on("SIGINT",stop);process.on("SIGTERM",stop);
