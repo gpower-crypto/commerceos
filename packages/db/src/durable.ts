@@ -5,7 +5,7 @@ import type { DurableJobPort,WebhookInboxPort,ClaimWork,LookupResult,ApplyResult
 import { tx,clock,enqueue,sha,audit } from "./transaction.js";
 import type { DB } from "./transaction.js";
 import { lockOrder,lockStock,lockPayment,lockRefund,reservation,fingerprint } from "./commerce.js";
-import type { PaymentRow,RefundRow,OrderRow } from "./commerce.js";
+import type { PaymentRow,RefundRow } from "./commerce.js";
 
 type JobRow={id:string;tenant_id:string|null;kind:string;target_id:string;operation_id:string|null;correlation_id:string;lease_token:string;lease_until:Date;attempt:number};
 type OpRow={id:string;tenant_id:string;payment_id:string;refund_id:string|null;kind:string;state:string;mutation:unknown;params_hash:string|null;provider_key:string|null;first_possible_submit_at:Date|null;order_id:string};
