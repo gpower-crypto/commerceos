@@ -48,7 +48,7 @@ export class CommerceReads{
      FROM orders o JOIN catalog_skus s ON s.tenant_id=o.tenant_id AND s.id=o.sku_id
      LEFT JOIN reservations h ON h.tenant_id=o.tenant_id AND h.order_id=o.id
      LEFT JOIN payments p ON p.tenant_id=o.tenant_id AND p.order_id=o.id
-     LEFT JOIN LATERAL (SELECT bool_or(r.status='UNKNOWN') AS unknown,bool_or(r.status IN ('APPROVED','SUBMITTING','PENDING','UNKNOWN')) AS in_progress,bool_or(r.status='REQUESTED') AS requested FROM refunds r WHERE r.tenant_id=p.tenant_id AND r.payment_id=p.id) flags ON true
+     LEFT JOIN (SELECT r.payment_id,bool_or(r.status='UNKNOWN') AS unknown,bool_or(r.status IN ('APPROVED','SUBMITTING','PENDING','UNKNOWN')) AS in_progress,bool_or(r.status='REQUESTED') AS requested FROM refunds r WHERE r.tenant_id=$1 GROUP BY r.payment_id) flags ON flags.payment_id=p.id
      WHERE o.tenant_id=$1 AND ($2::text IS NULL OR strpos(lower(o.number),lower($2))>0 OR strpos(lower(s.code),lower($2))>0 OR strpos(lower(s.name),lower($2))>0)
        AND ($7::timestamptz IS NULL OR (o.updated_at,o.id)<($7::timestamptz,$8::uuid))
     ) SELECT *,${timeKey("updated_at")} AS cursor_key FROM summaries
