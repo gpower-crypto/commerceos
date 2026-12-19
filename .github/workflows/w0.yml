@@ -14,40 +14,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, resolved in bootstrap run
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .node-version
       - run: npm install --global pnpm@10.24.0
-      - name: Bootstrap lockfile if absent (does not pass freeze gate)
-        run: |
-          if [ ! -f pnpm-lock.yaml ]; then
-            pnpm install --lockfile-only
-            echo "W0_LOCKFILE_GENERATED=1" >> "$GITHUB_ENV"
-          fi
-      - name: Record generated lockfile for repository handoff
-        if: env.W0_LOCKFILE_GENERATED == '1'
-        run: |
-          echo W0_LOCKFILE_BEGIN
-          cat pnpm-lock.yaml
-          echo W0_LOCKFILE_END
-      - name: Registry version evidence for owning workstreams
-        run: |
-          for pkg in express pg express-session connect-pg-simple openid-client stripe react react-dom vite react-router @tanstack/react-query @radix-ui/react-dialog @radix-ui/react-dropdown-menu @testing-library/react @testing-library/user-event @playwright/test @axe-core/playwright @vitejs/plugin-react @types/express @types/pg @types/express-session @types/connect-pg-simple @types/react @types/react-dom eslint typescript-eslint vitest zod; do
-            printf '%s ' "$pkg"
-            npm view "$pkg" version
-          done
+      - run: test -f pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      - name: Verify compiled shared package from actual downstream workspace
+        run: pnpm --filter @commerceos/api exec node --input-type=module -e 'import { OrderDetail, routes } from "@commerceos/contracts"; if (!OrderDetail || !routes.checkout) process.exit(1)'
+      - name: Record exact installed Stripe SDK API version
+        run: pnpm --filter @commerceos/worker exec node --input-type=module -e 'import Stripe from "stripe"; console.log("STRIPE_API_VERSION=" + Stripe.API_VERSION); if (!Stripe.API_VERSION) process.exit(1)'
       - run: pnpm audit --audit-level high
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: w0-lockfile
-          path: pnpm-lock.yaml
-          if-no-files-found: error
-      - name: Freeze requires a committed lockfile
-        run: test "${W0_LOCKFILE_GENERATED:-0}" = "0"
+      - name: Report moderate findings for triage (high/critical gate above remains mandatory)
+        run: pnpm audit --audit-level moderate || true
+      - name: Confirm frozen install did not modify lockfile
+        run: git diff --exit-code -- pnpm-lock.yaml
