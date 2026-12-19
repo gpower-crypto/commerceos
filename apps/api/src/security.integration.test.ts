@@ -22,7 +22,7 @@ describe.skipIf(!url)("tenant endpoint matrix and HTTP security — actual Postg
  }
  beforeAll(async()=>{
   await admin.query("CREATE SCHEMA "+schema);
-  for(const f of ["001_orders_stock.sql","002_payments_jobs.sql","003_read_indexes.sql","004_audit_integrity.sql"])await pool.query(await readFile(new URL("../../../packages/db/migrations/"+f,import.meta.url),"utf8"));
+  for(const f of ["001_orders_stock.sql","002_payments_jobs.sql","003_read_indexes.sql","004_audit_integrity.sql","005_membership_lock.sql"])await pool.query(await readFile(new URL("../../../packages/db/migrations/"+f,import.meta.url),"utf8"));
   await pool.query("INSERT INTO tenants VALUES($1,'Northstar'),($2,'Cedar')",[ids.tenant,ids.foreignTenant]);
   await pool.query("INSERT INTO users(id,issuer,subject,display_name) VALUES($1,'test','a','Alex'),($2,'test','b','Jordan')",[ids.operator,ids.foreignUser]);
   await pool.query("INSERT INTO memberships VALUES($1,$2,'operator'),($1,$2,'finance'),($3,$4,'operator'),($3,$4,'finance')",[ids.tenant,ids.operator,ids.foreignTenant,ids.foreignUser]);
