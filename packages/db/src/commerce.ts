@@ -75,14 +75,7 @@ export class CommerceCommands{
  async requestRefund(a:ActorContext,id:string,key:string,input:unknown){
   const body=RequestRefund.parse(input);
   return tx(this.pool,async db=>{requireRole(await member(db,a),"operator");return command(db,a,"POST /orders/"+id+"/refunds",key,body,201,async()=>{
-   const t=a.tenantId,o=await lockOrder(db,t,id),p=await lockPayment(db,t,id);
-   if(o.status!=="PAID"||p.status!=="SUCCEEDED"||p.review_required||p.active_refund_id)throw new DomainError("PAYMENT_UNCERTAIN");
-   const available=Number(p.captured_minor)-Number(p.held_minor)-Number(p.refunded_minor);
-   if(body.amountMinor>available)throw new DomainError("REFUND_LIMIT",{requestedMinor:body.amountMinor,refundableMinor:available,currency:"USD"});
-   const r=randomUUID(),now=await clock(db),expires=new Date(now.getTime()+24*60*60*1000);
-   const hash="sha256:"+sha(canonicalApproval({tenantId:t,orderId:id,paymentId:p.id,refundId:r,amountMinor:body.amountMinor,currency:"USD",reason:body.reason,note:body.note,requesterId:a.actorId,policyVersion:1,expiresAt:expires.toISOString()}));
-   await db.query("INSERT INTO refunds(tenant_id,id,payment_id,amount_minor,reason,note,status,requester_id,fingerprint,expires_at,account) VALUES($1,$2,$3,$4,$5,$6,'REQUESTED',$7,$8,$9,$10)",[t,r,p.id,body.amountMinor,body.reason,body.note,a.actorId,hash,expires,p.account]);
-   await db.query("UPDATE payments SET held_minor=held_minor+$3 WHERE tenant_id=$1 AND id=$2",[t,p.id,body.amountMinor]);await touch(db,t,p.id,id);await event(db,a,r,"REFUND_REQUESTED",null,"REQUESTED","REFUND",body.amountMinor);return result(r);
+   return requestRefundInTransaction(db,a,id,body);
   });});
  }
  async decideRefund(a:ActorContext,id:string,key:string,decision:"approve"|"reject"|"withdraw",input:unknown){
@@ -127,4 +120,15 @@ export async function closeReservation(db:DB,t:string,o:OrderRow,h:ReservationRo
  }
  if(p){await db.query("UPDATE payments SET status='CANCELED_NO_PAY',checkout_url=NULL,version=version+1 WHERE tenant_id=$1 AND id=$2",[t,p.id]);if(op)await db.query("UPDATE operations SET state='CANCELED' WHERE tenant_id=$1 AND id=$2",[t,op.id]);}
  await db.query("UPDATE orders SET status=$3,version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",[t,o.id,reason]);return null;
+}
+
+export async function requestRefundInTransaction(db:DB,a:ActorContext,id:string,body:ReturnType<typeof RequestRefund.parse>,proposalId?:string){
+   const t=a.tenantId,o=await lockOrder(db,t,id),p=await lockPayment(db,t,id);
+   if(o.status!=="PAID"||p.status!=="SUCCEEDED"||p.review_required||p.active_refund_id)throw new DomainError("PAYMENT_UNCERTAIN");
+   const available=Number(p.captured_minor)-Number(p.held_minor)-Number(p.refunded_minor);
+   if(body.amountMinor>available)throw new DomainError("REFUND_LIMIT",{requestedMinor:body.amountMinor,refundableMinor:available,currency:"USD"});
+   const r=randomUUID(),now=await clock(db),expires=new Date(now.getTime()+24*60*60*1000);
+   const hash="sha256:"+sha(canonicalApproval({tenantId:t,orderId:id,paymentId:p.id,refundId:r,amountMinor:body.amountMinor,currency:"USD",reason:body.reason,note:body.note,requesterId:a.actorId,policyVersion:1,expiresAt:expires.toISOString()}));
+   await db.query("INSERT INTO refunds(tenant_id,id,payment_id,amount_minor,reason,note,status,requester_id,fingerprint,expires_at,account) VALUES($1,$2,$3,$4,$5,$6,'REQUESTED',$7,$8,$9,$10)",[t,r,p.id,body.amountMinor,body.reason,body.note,a.actorId,hash,expires,p.account]);
+   await db.query("UPDATE payments SET held_minor=held_minor+$3 WHERE tenant_id=$1 AND id=$2",[t,p.id,body.amountMinor]);await touch(db,t,p.id,id);await event(db,a,r,"REFUND_REQUESTED",null,"REQUESTED","REFUND",body.amountMinor,proposalId?"AI-assisted refund request from proposal "+proposalId:undefined);return result(r);
 }
