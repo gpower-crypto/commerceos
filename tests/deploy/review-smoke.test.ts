@@ -16,13 +16,16 @@ describe.skipIf(!url||new URL(url).port!=="55432")("standalone local review entr
    browser=await chromium.launch();
    const operator=await browser.newContext({viewport:{width:1440,height:1000}}),finance=await browser.newContext({viewport:{width:1440,height:1000}});
    const page=await operator.newPage(),fp=await finance.newPage();
-   await page.goto(origin+"/auth/login");await page.getByRole("link",{name:"Alex Morgan · operator"}).click();await page.getByRole("heading",{name:"Orders",exact:true}).waitFor();
+   // Move focus solely with Tab and activate with Enter; no click or programmatic focus for the main workflow.
+   const tabTo=async(p:typeof page,target:ReturnType<typeof page.getByRole>)=>{await target.waitFor();for(let i=0;i<100;i++){if(await target.evaluate(e=>e===document.activeElement))return;await p.keyboard.press("Tab");}throw Error("Keyboard focus could not reach the target");};
+   const enter=async(p:typeof page,target:ReturnType<typeof page.getByRole>)=>{await tabTo(p,target);await p.keyboard.press("Enter");};
+   await page.goto(origin+"/auth/login");await enter(page,page.getByRole("link",{name:"Alex Morgan · operator"}));await page.getByRole("heading",{name:"Orders",exact:true}).waitFor();
    await mkdir("test-results/integrated/review",{recursive:true});await page.getByText("Field bag",{exact:false}).first().waitFor();await page.screenshot({path:"test-results/integrated/review/seeded-orders.png",fullPage:true});
    await page.getByRole("button",{name:"Inventory",exact:true}).click();await page.getByRole("cell",{name:"Field bag",exact:true}).waitFor();await page.screenshot({path:"test-results/integrated/review/seeded-inventory.png",fullPage:true});
    await page.setViewportSize({width:360,height:800});await page.screenshot({path:"test-results/integrated/review/seeded-inventory-mobile.png",fullPage:true});await page.setViewportSize({width:1440,height:1000});
    await page.getByRole("button",{name:"Orders",exact:true}).click();
-   await fp.goto(origin+"/auth/login");await fp.getByRole("link",{name:"Sam Rivera · finance"}).click();await fp.goto(origin+"/refunds");await fp.getByText("Customer service adjustment",{exact:false}).first().waitFor();await fp.screenshot({path:"test-results/integrated/review/seeded-approvals.png",fullPage:true});
-   await page.getByRole("button",{name:"+ New order"}).focus();await page.keyboard.press("Enter");const modal=page.getByRole("dialog");await modal.getByRole("combobox").locator("option").filter({hasText:"Field bag"}).waitFor({state:"attached"});await modal.getByRole("combobox").selectOption({label:"Field bag · $100.00 · 11 available"});
+   await fp.goto(origin+"/auth/login");await enter(fp,fp.getByRole("link",{name:"Sam Rivera · finance"}));await fp.goto(origin+"/refunds");await fp.getByText("Customer service adjustment",{exact:false}).first().waitFor();await fp.screenshot({path:"test-results/integrated/review/seeded-approvals.png",fullPage:true});
+   await enter(page,page.getByRole("button",{name:"+ New order"}));const modal=page.getByRole("dialog");await modal.getByRole("combobox").locator("option").filter({hasText:"Field bag"}).waitFor({state:"attached"});await tabTo(page,modal.getByRole("combobox"));await page.keyboard.press("Home");await page.keyboard.press("ArrowDown");expect(await modal.getByRole("combobox").locator("option:checked").textContent()).toContain("Field bag");
    let firstKey:string|null=null,retryKey:string|null=null,acceptedStatus=0;
    await page.route(/\/api\/v1\/tenants\/[^/]+\/orders$/,async route=>{
     if(route.request().method()!=="POST"){await route.continue();return;}
@@ -30,21 +33,21 @@ describe.skipIf(!url||new URL(url).port!=="55432")("standalone local review entr
     if(!firstKey){firstKey=key;const result=await route.fetch();acceptedStatus=result.status();await route.abort("failed");}
     else{retryKey=key;await route.continue();}
    });
-   await modal.getByRole("button",{name:"Create order",exact:true}).click();await modal.getByRole("button",{name:"Retry identical request",exact:true}).waitFor();
+   await enter(page,modal.getByRole("button",{name:"Create order",exact:true}));await modal.getByRole("button",{name:"Retry identical request",exact:true}).waitFor();
    expect(acceptedStatus).toBe(201);expect(firstKey).toBeTruthy();await page.screenshot({path:"test-results/integrated/review/lost-client-response.png"});
-   await modal.getByRole("button",{name:"Retry identical request",exact:true}).click();await page.getByRole("button",{name:"Reserve stock",exact:true}).waitFor();expect(retryKey).toBe(firstKey);
+   await page.reload();await page.getByRole("button",{name:"Retry identical request",exact:true}).waitFor();await enter(page,page.getByRole("button",{name:"Retry identical request",exact:true}));await page.getByRole("button",{name:"Reserve stock",exact:true}).waitFor();expect(retryKey).toBe(firstKey);
    await page.unroute(/\/api\/v1\/tenants\/[^/]+\/orders$/);
-   await page.getByRole("button",{name:"Reserve stock",exact:true}).click();await page.getByRole("button",{name:"Start checkout",exact:true}).click();
+   await enter(page,page.getByRole("button",{name:"Reserve stock",exact:true}));await enter(page,page.getByRole("button",{name:"Start checkout",exact:true}));
    const orderPath=new URL(page.url()).pathname;
-   await page.getByRole("link",{name:"Open simulated Checkout"}).click();
-   const [confirmation]=await Promise.all([page.waitForResponse(r=>r.request().method()==="POST"&&r.url().includes("/__review/checkout/")),page.getByRole("button",{name:"Confirm simulated payment"}).click()]);
+   await enter(page,page.getByRole("link",{name:"Open simulated Checkout"}));
+   const [confirmation]=await Promise.all([page.waitForResponse(r=>r.request().method()==="POST"&&r.url().includes("/__review/checkout/")),enter(page,page.getByRole("button",{name:"Confirm simulated payment"}))]);
    expect(confirmation.status(),"Simulated Checkout form must pass CSRF and redirect").toBe(303);
    await page.waitForURL(origin+orderPath);
-   await page.getByRole("button",{name:"Request refund",exact:true}).click({timeout:15000});const refund=page.getByRole("dialog");await refund.getByLabel("Amount (USD)").fill("30.00");const note="Hands-on smoke refund <img src=x onerror=window.__cosInjected=1>";await refund.getByLabel("Explanation").fill(note);
-   await refund.getByRole("button",{name:"Send request"}).click();await page.getByText(note,{exact:true}).waitFor();expect(await page.locator("img[src=x]").count()).toBe(0);expect(await page.evaluate(()=>typeof (window as unknown as {__cosInjected?:number}).__cosInjected)).toBe("undefined");
+   await enter(page,page.getByRole("button",{name:"Request refund",exact:true}));const refund=page.getByRole("dialog");await tabTo(page,refund.getByLabel("Amount (USD)"));await page.keyboard.press("Control+A");await page.keyboard.type("30.00");const note="Hands-on smoke refund <img src=x onerror=window.__cosInjected=1>";await tabTo(page,refund.getByLabel("Explanation"));await page.keyboard.type(note);
+   await enter(page,refund.getByRole("button",{name:"Send request"}));await page.getByText(note,{exact:true}).waitFor();expect(await page.locator("img[src=x]").count()).toBe(0);expect(await page.evaluate(()=>typeof (window as unknown as {__cosInjected?:number}).__cosInjected)).toBe("undefined");
    await fp.goto(origin+"/refunds");
-   const entry=fp.locator("article.refund").filter({hasText:"Hands-on smoke refund"});await entry.getByRole("button",{name:"Review & approve"}).click();
-   await fp.getByRole("dialog").getByText("$30.00",{exact:true}).first().waitFor();await fp.getByRole("dialog").getByRole("button",{name:/Approve/}).click();
+   const entry=fp.locator("article.refund").filter({hasText:"Hands-on smoke refund"});await enter(fp,entry.getByRole("button",{name:"Review & approve"}));
+   await fp.getByRole("dialog").getByText("$30.00",{exact:true}).first().waitFor();await enter(fp,fp.getByRole("dialog").getByRole("button",{name:/Approve/}));
    await fp.getByText("Approval recorded.",{exact:true}).waitFor();
    await page.goto(origin+orderPath);await page.getByText("Provider confirmed the refund.",{exact:true}).waitFor({timeout:20000});
    await page.screenshot({path:"test-results/integrated/review/complete-journey.png",fullPage:true});
