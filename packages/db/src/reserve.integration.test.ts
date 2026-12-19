@@ -48,7 +48,7 @@ describe.skipIf(!url)("real PostgreSQL stock reservation — initial W1 slice",(
     results=Promise.allSettled([reserveStock(pool,actor,first,randomUUID()),reserveStock(pool,actor,second,randomUUID())]);
     // Both actual PostgreSQL transactions must reach the blocked inventory row before release.
     let waiting=0;for(let attempt=0;attempt<100;attempt++){
-     waiting=Number((await barrier.query("SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'SELECT on_hand,reserved,review_required FROM inventory%'")).rows[0]?.n??0);
+     await barrier.query("SELECT pg_stat_clear_snapshot()");waiting=Number((await barrier.query("SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'SELECT on_hand,reserved,review_required FROM inventory%'")).rows[0]?.n??0);
      if(waiting>=2)break;await new Promise(resolve=>setTimeout(resolve,10));
     }
     expect(waiting).toBeGreaterThanOrEqual(2);
