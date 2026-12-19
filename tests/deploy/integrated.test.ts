@@ -2,7 +2,7 @@ import { afterAll,beforeAll,describe,expect,it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { readFile,mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { chromium } from "@playwright/test";
+import { chromium,firefox } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import type { Server } from "node:http";
 import { createPool } from "../../packages/db/src/pool.js";
@@ -47,7 +47,7 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
  async function drain(){for(let i=0;i<30;i++){if(!await runner.runOne())return;}throw Error("Worker did not drain");}
  beforeAll(async()=>{
   await admin.query("CREATE SCHEMA "+schema);
-  for(const file of ["001_orders_stock.sql","002_payments_jobs.sql","003_read_indexes.sql"])await pool.query(await readFile(new URL("../../packages/db/migrations/"+file,import.meta.url),"utf8"));
+  for(const file of ["001_orders_stock.sql","002_payments_jobs.sql","003_read_indexes.sql","004_audit_integrity.sql"])await pool.query(await readFile(new URL("../../packages/db/migrations/"+file,import.meta.url),"utf8"));
   await pool.query("INSERT INTO tenants VALUES($1,'Northstar'),($2,'Cedar')",[ids.tenant,ids.foreignTenant]);
   await pool.query("INSERT INTO users(id,issuer,subject,display_name) VALUES($1,'test','alex','Alex'),($2,'test','sam','Sam'),($3,'test','viewer','Taylor'),($4,'test','jordan','Jordan')",[ids.operator,ids.finance,ids.viewer,ids.foreignUser]);
   await pool.query("INSERT INTO memberships VALUES($1,$2,'operator'),($1,$2,'finance'),($1,$3,'finance'),($1,$4,'viewer'),($5,$6,'operator')",[ids.tenant,ids.operator,ids.finance,ids.viewer,ids.foreignTenant,ids.foreignUser]);
@@ -128,6 +128,41 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
    await page.goBack();await page.getByLabel("Search orders").waitFor();expect(await page.getByLabel("Search orders").inputValue()).toBe("BAG-01");
   }finally{await operator.close();await finance.close();await browser.close();}
  },60000);
+ it("captures all principal product screens on Chromium and Firefox, including keyboard and mobile reflow",async()=>{
+  const data=await detail(ids.operator,orderIdForBrowser);
+  for(const engine of [chromium,firefox]){
+   const browser=await engine.launch(),name=engine.name();
+   const ctx=await browser.newContext({extraHTTPHeaders:headers(ids.operator),viewport:{width:1440,height:1000}});
+   const fin=await browser.newContext({extraHTTPHeaders:headers(ids.finance),viewport:{width:1440,height:1000}});
+   try{
+    const page=await ctx.newPage(),fp=await fin.newPage();
+    await mkdir("test-results/integrated/"+name,{recursive:true});
+    async function capture(p:typeof page,screen:string,heading:string){
+     await p.getByRole("heading",{name:heading,exact:true}).waitFor();
+     // Wait for actual API-backed screen to settle before evidence capture.
+     await p.locator(".panel").first().waitFor();await p.waitForFunction(()=>!document.body.innerText.includes("Loading orders…")&&!document.body.innerText.includes("Loading…"));
+     const violations=await new AxeBuilder({page:p}).withTags(["wcag2a","wcag2aa","wcag21a","wcag21aa"]).analyze();
+     expect(violations.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>n.target)}))).toEqual([]);
+     await p.screenshot({path:"test-results/integrated/"+name+"/"+screen+"-desktop.png",fullPage:true});
+     await p.setViewportSize({width:320,height:800});
+     expect(await p.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+     await p.screenshot({path:"test-results/integrated/"+name+"/"+screen+"-mobile.png",fullPage:true});
+     await p.setViewportSize({width:1440,height:1000});
+    }
+    await page.goto(base);await page.getByRole("button",{name:new RegExp(data.number)}).waitFor();await capture(page,"orders","Orders");
+    await page.getByRole("button",{name:"+ New order"}).focus();await page.keyboard.press("Enter");
+    const modal=page.getByRole("dialog");await modal.waitFor();await modal.getByRole("combobox").waitFor();
+    expect((await new AxeBuilder({page}).withTags(["wcag2a","wcag2aa","wcag21a","wcag21aa"]).analyze()).violations.map(v=>v.id)).toEqual([]);
+    await page.screenshot({path:"test-results/integrated/"+name+"/create-order.png"});
+    await page.keyboard.press("Escape");await modal.waitFor({state:"hidden"});expect(await page.getByRole("button",{name:"+ New order"}).evaluate(e=>e===document.activeElement)).toBe(true);
+    await page.getByRole("button",{name:new RegExp(data.number)}).click();await capture(page,"order-detail",data.number);
+    await page.getByRole("button",{name:"Inventory",exact:true}).click();await page.getByRole("cell",{name:"Field bag",exact:true}).waitFor();await capture(page,"inventory","Inventory");
+    await fp.goto(base+"/refunds");await fp.locator("article.refund").first().waitFor();await capture(fp,"refund-approvals","Refund approvals");
+    await page.goto(base+"/orders/00000000-0000-4000-8000-000000000099");await page.getByText("Resource not found",{exact:true}).waitFor();
+    await page.screenshot({path:"test-results/integrated/"+name+"/resource-denied.png"});
+   }finally{await ctx.close();await fin.close();await browser.close();}
+  }
+ },120000);
  it("serializes competing refund capacity and rejects stale or revoked dispatch",async()=>{
   const body={amountMinor:4000,reason:"OTHER",note:"Competing request"};
   const rs=await Promise.all([request(ids.operator,prefix+"/orders/"+orderIdForBrowser+"/refunds","POST",body),request(ids.operator,prefix+"/orders/"+orderIdForBrowser+"/refunds","POST",body)]);
