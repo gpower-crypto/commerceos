@@ -1,8 +1,9 @@
 BEGIN;
+ALTER TABLE reservations ADD COLUMN close_reason text CHECK(close_reason IN ('CANCELED','EXPIRED'));
 CREATE TABLE payments(
  tenant_id uuid NOT NULL,id uuid NOT NULL,order_id uuid NOT NULL,amount_minor bigint NOT NULL CHECK(amount_minor BETWEEN 1 AND 100000000),
  currency text NOT NULL DEFAULT 'USD' CHECK(currency='USD'),status text NOT NULL CHECK(status IN ('STARTING','AWAITING_PAYMENT','VERIFYING','SUCCEEDED','CANCELED_NO_PAY')),
- account text NOT NULL,checkout_session_id text,payment_intent_id text,checkout_url text,captured_minor bigint NOT NULL DEFAULT 0,held_minor bigint NOT NULL DEFAULT 0,refunded_minor bigint NOT NULL DEFAULT 0,review_required boolean NOT NULL DEFAULT false,active_refund_id uuid,version bigint NOT NULL DEFAULT 0,last_checked_at timestamptz(3),next_check_at timestamptz(3),
+ account text NOT NULL,checkout_session_id text,checkout_status text CHECK(checkout_status IN ('open','complete','expired')),payment_intent_id text,checkout_url text,captured_minor bigint NOT NULL DEFAULT 0,held_minor bigint NOT NULL DEFAULT 0,refunded_minor bigint NOT NULL DEFAULT 0,review_required boolean NOT NULL DEFAULT false,active_refund_id uuid,version bigint NOT NULL DEFAULT 0,last_checked_at timestamptz(3),next_check_at timestamptz(3),
  PRIMARY KEY(tenant_id,id),UNIQUE(tenant_id,order_id),UNIQUE(account,checkout_session_id),UNIQUE(account,payment_intent_id),FOREIGN KEY(tenant_id,order_id) REFERENCES orders(tenant_id,id),
  CHECK(captured_minor BETWEEN 0 AND amount_minor AND held_minor>=0 AND refunded_minor>=0 AND held_minor+refunded_minor<=captured_minor)
 );
