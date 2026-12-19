@@ -34,9 +34,9 @@ jobs:
         run: |
           git config user.email integration-ci@example.invalid
           git config user.name integration-ci
-          git merge --no-edit b70273d7f580592d6573b3e98284ffb1ebe7d9df
-          git merge --no-edit b881fc85057873dde14826b3d2c650c5adb453fa
-          git merge --no-edit 287b10a8bfcf658ea5c5731fc884fbeb08ff3b9e
+          git merge --no-edit c588b5f96756cfaef878d469c0372a8e68ea785a
+          git merge --no-edit 717f17bd333af45c2fd33c01251ed02d36954308
+          git merge --no-edit d4c8906b52e297173aee1a2cd43cafd8e33b179f
           git log -5 --oneline
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
