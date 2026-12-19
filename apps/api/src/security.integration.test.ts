@@ -6,6 +6,7 @@ import {createApp,testIdentity} from "./app.js";
 import {createPool} from "../../../packages/db/src/pool.js";
 import {CommerceCommands} from "../../../packages/db/src/commerce.js";
 import {CommerceReads} from "../../../packages/db/src/reads.js";
+import {reserveStock} from "../../../packages/db/src/reserve.js";
 import {ids} from "../../../tests/fixtures/commerce.js";
 const url=process.env.TEST_DATABASE_URL;
 describe.skipIf(!url)("tenant endpoint matrix and HTTP security — actual PostgreSQL",()=>{
@@ -64,5 +65,32 @@ describe.skipIf(!url)("tenant endpoint matrix and HTTP security — actual Postg
   const large=await fetch(origin+prefix+"/orders",{method:"POST",headers,body:JSON.stringify({x:"a".repeat(35000)})});expect(large.status).toBe(400);
   let limited=false;for(let i=0;i<45;i++){const res=await call(prefix+"/orders","POST",{skuId:foreignSku,quantity:1});if(res.status===429){expect(res.headers.get("retry-after")).toBe("60");limited=true;break;}expect(res.status).toBe(404);}expect(limited).toBe(true);
   const read=await call(prefix+"/orders");expect(read.status).toBe(200);expect(read.body.items).toEqual([]);expect(read.headers.get("cache-control")).toBe("no-store");
+ });
+ it("runs domain commands under a non-owner role without identity or audit rewrite privileges",async()=>{
+  const role="cos_runtime_"+randomUUID().replaceAll("-","").slice(0,12),sku=randomUUID();
+  await admin.query("CREATE ROLE "+role+" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS");
+  let restricted:ReturnType<typeof createPool>|undefined;
+  try{
+   await pool.query("GRANT USAGE ON SCHEMA "+schema+" TO "+role);
+   await pool.query("GRANT SELECT ON tenants,users,memberships,catalog_skus TO "+role);
+   await pool.query("GRANT SELECT,UPDATE ON inventory TO "+role);
+   await pool.query("GRANT SELECT,INSERT,UPDATE ON orders,reservations,payments,refunds,operations,jobs,webhook_inbox TO "+role);
+   await pool.query("GRANT SELECT,INSERT ON command_receipts,activity TO "+role);
+   await pool.query("GRANT SELECT,INSERT,UPDATE,DELETE ON sessions TO "+role);
+   await pool.query("GRANT EXECUTE ON FUNCTION lock_active_membership(uuid,uuid) TO "+role);
+   await pool.query("INSERT INTO catalog_skus(tenant_id,id,code,name,unit_price_minor) VALUES($1,$2,'LOCAL','Local bag',10000)",[ids.tenant,sku]);
+   await pool.query("INSERT INTO inventory(tenant_id,sku_id,on_hand) VALUES($1,$2,1)",[ids.tenant,sku]);
+   restricted=createPool(url!,"-c search_path="+schema+" -c role="+role);
+   const a={tenantId:ids.tenant,actorId:ids.operator,roles:["operator" as const],requestId:"role-test"};
+   const c=new CommerceCommands(restricted,{origin,account:"fixture",paymentMethodConfiguration:"pmc_fixture"});
+   const created=await c.createOrder(a,randomUUID(),{skuId:sku,quantity:1});
+   await reserveStock(restricted,a,created.resourceId,randomUUID());
+   expect((await new CommerceReads(restricted).order(a,created.resourceId)).status).toBe("RESERVED");
+   await expect(restricted.query("UPDATE memberships SET role='finance' WHERE tenant_id=$1",[ids.tenant])).rejects.toMatchObject({code:"42501"});
+   await expect(restricted.query("UPDATE users SET active=false WHERE id=$1",[ids.operator])).rejects.toMatchObject({code:"42501"});
+   await expect(restricted.query("DELETE FROM activity WHERE aggregate_id=$1",[created.resourceId])).rejects.toMatchObject({code:"42501"});
+   await expect(restricted.query("UPDATE activity SET summary='tampered' WHERE aggregate_id=$1",[created.resourceId])).rejects.toMatchObject({code:"42501"});
+   await expect(restricted.query("CREATE TABLE prohibited(id int)")).rejects.toMatchObject({code:"42501"});
+  }finally{await restricted?.end();await admin.query("DROP OWNED BY "+role);await admin.query("DROP ROLE "+role);}
  });
 });
