@@ -1,5 +1,5 @@
 import React,{useEffect,useState,useRef} from "react";
-import {AiAvailability,AiCase,AiResult} from "../../../packages/contracts/src/ai.js";
+import {AiAvailability,AiCase,AiResult,AiProposal as ProposalSchema} from "../../../packages/contracts/src/ai.js";
 import type {AiProposal,AiResult as Result} from "../../../packages/contracts/src/ai.js";
 import "./ai-panel.css";
 type Props={tenant:string;orderId:string;orderVersion:number;csrf:string;blocked:boolean;onRequest:(id:string,fingerprint:string)=>void};
@@ -40,4 +40,12 @@ export function AiPanel({tenant,orderId,orderVersion,csrf,blocked,onRequest}:Pro
  <label className="ai-check"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} disabled={blocked}/>I reviewed these exact terms and want to request this refund for independent finance approval.</label>
  <button type="button" disabled={!confirmed||blocked||busy} onClick={()=>{setConfirmed(false);onRequest(proposal.id,proposal.fingerprint);}}>Request proposed refund</button><p>No money moves until independent finance approval and provider confirmation.</p></div>}
  </section>
+}
+
+// Finance sees the same immutable evidence attached to the already-requested refund.
+export function AiRefundEvidence({tenant,refundId}:{tenant:string;refundId:string}){
+ const [proposal,setProposal]=useState<AiProposal|null>(null);
+ useEffect(()=>{const c=new AbortController();setProposal(null);void fetch("/api/v1/tenants/"+tenant+"/refunds/"+refundId+"/ai-proposal",{credentials:"same-origin",cache:"no-store",signal:c.signal}).then(r=>r.ok?r.json():null).then(value=>{if(c.signal.aborted)return;const p=ProposalSchema.safeParse(value);setProposal(p.success?p.data:null);}).catch(()=>{});return()=>c.abort();},[tenant,refundId]);
+ if(!proposal)return null;
+ return <section className="ai-proposal" aria-label="AI proposal evidence"><h3>AI-assisted request evidence</h3><p>Operator-attested terms · {money(proposal.amountMinor)} · Policy v{proposal.policyVersion}. Independently verify before approval.</p><ul>{proposal.evidence.map(e=><li key={e.id}><strong>{e.label}</strong><span>{e.fact}</span><small className="ai-ref">{e.id}</small></li>)}</ul><small>{proposal.trace.mode==="simulation"?"Simulated model":"Model-assisted"} · {proposal.trace.model}</small></section>;
 }

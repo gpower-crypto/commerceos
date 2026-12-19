@@ -85,6 +85,7 @@ describe.skipIf(!url)("A18 PostgreSQL proposal and approval enforcement",()=>{
   const approved=await commands.decideRefund(finance,rid,randomUUID(),"approve",{fingerprint:f});expect(approved.operationId).toBeTruthy();
   expect((await pool.query("SELECT count(*)::int AS n FROM jobs WHERE operation_id=$1",[approved.operationId])).rows[0].n).toBe(1);
   expect((await pool.query("SELECT consumed_refund_id FROM ai_proposals WHERE id=$1",[p.id])).rows[0].consumed_refund_id).toBe(rid);
+  expect(await svc.evidenceForRefund(finance,rid)).toEqual(p);await expect(svc.evidenceForRefund(other,rid)).rejects.toMatchObject({code:"NOT_FOUND"});
   expect((await pool.query("SELECT summary FROM activity WHERE aggregate_id=$1 AND type='REFUND_REQUESTED'",[rid])).rows[0].summary).toContain(p.id);
  });
  it("rejects revoked membership, cross-tenant requests, viewer and other-actor confirmation before mutation",async()=>{

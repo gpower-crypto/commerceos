@@ -59,6 +59,12 @@ export class AiProposalService{
    return {kind:"PROPOSAL",proposal};
   });
  }
+ async evidenceForRefund(a:ActorContext,refundId:string):Promise<Proposal|null>{
+  return tx(this.pool,async db=>{await member(db,a);
+   const r=(await db.query("SELECT id FROM refunds WHERE tenant_id=$1 AND id=$2",[a.tenantId,refundId])).rows[0];if(!r)throw new DomainError("NOT_FOUND");
+   const row=(await db.query<ProposalRow>("SELECT * FROM ai_proposals WHERE tenant_id=$1 AND consumed_refund_id=$2",[a.tenantId,refundId])).rows[0];return row?AiProposal.parse(row.proposal):null;
+  });
+ }
  async confirm(a:ActorContext,id:string,key:string,raw:unknown){
   const body=AiConfirm.parse(raw);
   return tx(this.pool,async db=>{requireRole(await member(db,a),"operator");
