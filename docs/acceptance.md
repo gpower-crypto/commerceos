@@ -1,4 +1,4 @@
-# Acceptance and release gates (proposed)
+# Acceptance and release gates (approved baseline)
 All gates are unexecuted until implementation. Reviewer records commit SHA, environment, command, fixture IDs, actual outcome, artifact paths and discrepancies. Fail any invariant, auth, recovery or core UX gate → block release; no waivers on correctness/security. Use a disposable DB and sandbox for destructive/fault scenarios; no live credentials. Use real PostgreSQL (same major as cloud), not SQLite or mock for race tests. Freeze runnable commands at W0. 
    
 ## Canonical journey and invariant checks
@@ -43,3 +43,5 @@ Environment: local disposable Compose PostgreSQL, local Stripe CLI sandbox forwa
    
 ## Completion boundary
 Release v1 done only when A01–A17 pass and actual deployment/walkthrough reproducible. A18 later. No endless expansion: add feature only with owner-approved product necessity or distinct V9 evidence. Candidate must independently explain row locks, invariants, tenant/role checks, out-of-order event handling, provider idempotency window, uncertainty and rollback, and rerun test/trace from README. No live transactions, unsupported claims or changed resume.
+## Clarification checks (included in A02/A08/A14/A15)
+A02: healthy immediate checkout claim produces usable URL p95 ≤5s in representative sandbox runs (report sample size; provider variability noted); forced timeout returns durable 202, recovery succeeds with same intent; concurrent scheduler cannot independently dispatch. A08/A14: stale token, expired lease, insufficient remaining lease, near 20h cutoff, simulated pause before dispatch and duplicate runner claims; assert no external mutation when invalid and no stale finalize; test SDK auto retry disabled and identical provider key/parameters across valid retries. A15: independent review of high-fidelity working order detail before expanding other screens, not just wireframe matching. Keep measurements proportional; retain mandatory correctness, security, accessibility and release proof.
