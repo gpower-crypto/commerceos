@@ -31,8 +31,8 @@ export async function command(db:DB,a:ActorContext,route:string,key:string,body:
  await db.query("INSERT INTO command_receipts(tenant_id,actor_id,route,key,request_hash,resource_id,operation_id,accepted_at,status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",[a.tenantId,a.actorId,route,key,hash,result.resourceId,result.operationId,now,typeof status==="function"?status(result):status]);
  return {...result,acceptedAt:now.toISOString()};
 }
-export async function audit(db:DB,input:{tenantId:string;id:string;type:string;aggregate:"ORDER"|"REFUND"|"PAYMENT";actorId:string;kind:"USER"|"WORKER";correlation:string;from:string|null;to:string;amount?:number}){
- await db.query("INSERT INTO activity(tenant_id,id,aggregate_type,aggregate_id,type,actor_kind,actor_id,correlation_id,summary,data) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",[input.tenantId,randomUUID(),input.aggregate,input.id,input.type,input.kind,input.actorId,input.correlation,input.type.toLowerCase().replaceAll("_"," "),JSON.stringify({from:input.from,to:input.to,...(input.amount===undefined?{}:{amountMinor:input.amount,currency:"USD"})})]);
+export async function audit(db:DB,input:{tenantId:string;id:string;type:string;aggregate:"ORDER"|"REFUND"|"PAYMENT";actorId:string;kind:"USER"|"WORKER";correlation:string;from:string|null;to:string;amount?:number;summary?:string}){
+ await db.query("INSERT INTO activity(tenant_id,id,aggregate_type,aggregate_id,type,actor_kind,actor_id,correlation_id,summary,data) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",[input.tenantId,randomUUID(),input.aggregate,input.id,input.type,input.kind,input.actorId,input.correlation,input.summary??input.type.toLowerCase().replaceAll("_"," "),JSON.stringify({from:input.from,to:input.to,...(input.amount===undefined?{}:{amountMinor:input.amount,currency:"USD"})})]);
 }
 export async function enqueue(db:DB,tenantId:string|null,kind:string,targetId:string,operationId:string|null,correlation:string,dedupe:string,rearm=false):Promise<string>{
  const id=randomUUID();
