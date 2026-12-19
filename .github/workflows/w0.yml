@@ -22,13 +22,6 @@ jobs:
           node-version-file: .node-version
       - run: npm install --global pnpm@10.24.0
       - run: test -f pnpm-lock.yaml
-      - name: Temporary W0 lockfile regeneration (not a freeze pass)
-        if: github.ref == 'refs/heads/work/W0-bootstrap'
-        run: |
-          pnpm install --lockfile-only --no-frozen-lockfile
-          echo W0_LOCKFILE_BEGIN
-          cat pnpm-lock.yaml
-          echo W0_LOCKFILE_END
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
