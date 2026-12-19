@@ -239,6 +239,26 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
   expect(refundCalls).toBe(before);
   const current=await detail(ids.operator,orderIdForBrowser);expect(current.payment?.heldMinor).toBe(1000);expect(current.refunds.find(r=>r.id===refundId)?.status).toBe("UNKNOWN");
  },30000);
+ it("presents the actual last-unit conflict in two browser contexts and allows release and reuse",async()=>{
+  const sku=randomUUID();await pool.query("INSERT INTO catalog_skus(tenant_id,id,code,name,unit_price_minor) VALUES($1,$2,'CONFLICT-01','Conflict test item',10000)",[ids.tenant,sku]);await pool.query("INSERT INTO inventory(tenant_id,sku_id,on_hand) VALUES($1,$2,1)",[ids.tenant,sku]);
+  const orderIds=[] as string[];for(let i=0;i<2;i++){const r=await request(ids.operator,prefix+"/orders","POST",{skuId:sku,quantity:1});expect(r.status).toBe(201);orderIds.push(Receipt.parse(r.body).resourceId);}
+  const browser=await chromium.launch();const contexts=await Promise.all([0,1].map(()=>browser.newContext({extraHTTPHeaders:headers(ids.operator),viewport:{width:1440,height:1000}})));
+  try{
+   const pages=await Promise.all(contexts.map(c=>c.newPage()));
+   await Promise.all(pages.map((p,i)=>p.goto(base+"/orders/"+orderIds[i])));
+   const responses=await Promise.all(pages.map(async p=>{const [res]=await Promise.all([p.waitForResponse(r=>r.url().endsWith("/reserve")&&r.request().method()==="POST"),p.getByRole("button",{name:"Reserve stock",exact:true}).click()]);return res.status();}));
+   expect([...responses].sort()).toEqual([200,409]);
+   const winner=responses.indexOf(200),loser=1-winner,w=pages[winner]!,l=pages[loser]!;
+   await l.getByText("Only 0 units available; requested 1. No stock reserved.",{exact:true}).waitFor();
+   expect((await detail(ids.operator,orderIds[loser]!)).status).toBe("DRAFT");
+   expect((await detail(ids.operator,orderIds[winner]!)).status).toBe("RESERVED");
+   await mkdir("test-results/integrated/conflicts",{recursive:true});await l.screenshot({path:"test-results/integrated/conflicts/last-unit.png",fullPage:true});
+   await w.getByRole("button",{name:"Start checkout",exact:true}).waitFor();await w.getByRole("button",{name:"Cancel order",exact:true}).click();
+   await w.getByText("Cancellation accepted.",{exact:true}).waitFor();expect((await detail(ids.operator,orderIds[winner]!)).status).toBe("CANCELED");
+   await l.getByRole("button",{name:"Refresh order",exact:true}).click();await l.getByRole("button",{name:"Reserve stock",exact:true}).click();await l.getByRole("button",{name:"Start checkout",exact:true}).waitFor();
+   expect((await pool.query("SELECT on_hand,reserved FROM inventory WHERE tenant_id=$1 AND sku_id=$2",[ids.tenant,sku])).rows).toEqual([{on_hand:"1",reserved:"1"}]);
+  }finally{for(const c of contexts)await c.close();await browser.close();}
+ },60000);
  it("measures mixed-state list, detail and inventory at approved local scale",async()=>{
   for(const t of [ids.tenant,ids.foreignTenant]){
    const actor=t===ids.tenant?ids.operator:ids.foreignUser;
