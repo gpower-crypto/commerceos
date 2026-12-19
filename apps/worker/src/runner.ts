@@ -35,7 +35,7 @@ export class Runner{
    await this.reconcile(c,ctx);return true;
   }catch{await this.retry(c,"WORKER_EXCEPTION");return true;}
  }
- private async retry(c:JobClaim,code:string){await this.domain.finish(c,{kind:"RETRY",code,nextRunAt:next()});}
+ private async retry(c:JobClaim,code:string){const delay=[5000,30000,120000,300000][Math.min(c.attempt-1,3)]??300000;await this.domain.finish(c,{kind:"RETRY",code,nextRunAt:new Date(Date.now()+delay+Math.floor(Math.random()*1000)).toISOString()});}
  private async complete(c:JobClaim,result:ApplyResult){if(result==="APPLIED"||result==="REVIEW_REQUIRED")await this.domain.finish(c,{kind:"DONE"});else if(result==="RECONCILE")await this.retry(c,"RECONCILE");}
  private async handle(c:JobClaim,ctx:OperationContext,result:ReadResult){
   if(result.kind==="OBSERVED"){
@@ -92,7 +92,14 @@ export class Runner{
   const id=hint.refundId??hint.checkoutSessionId??hint.paymentIntentId;if(!id){await this.retry(c,"MISSING_PROVIDER_ID");return;}
   const retrieve=(revision:number|null):Promise<ReadResult>=>kind==="REFUND"?this.stripe.retrieveRefund(id,revision):kind==="CHECKOUT"?this.stripe.retrieveCheckout(id,revision):this.stripe.retrievePayment(id,revision);
   let mapped=await this.domain.findMappedOperation(c,{account:hint.event.account,kind,objectId:id});
-  if(mapped.kind==="UNMAPPED"){const r=await retrieve(null);if(r.kind!=="OBSERVED"){await this.retry(c,r.code);return;}mapped=await this.domain.lookupOperation(c,r.value);}
+  if(mapped.kind==="UNMAPPED"){
+   const r=await retrieve(null);if(r.kind!=="OBSERVED"){await this.retry(c,r.code);return;}
+   mapped=await this.domain.lookupOperation(c,r.value);
+   if(mapped.kind==="UNMAPPED"&&r.value.kind==="REFUND"){
+    const payment=await this.domain.findMappedOperation(c,{account:r.value.account,kind:"PAYMENT",objectId:r.value.paymentIntentId});
+    if(payment.kind==="FOUND"){await this.complete(c,await this.scan(c,payment.context));return;}
+   }
+  }
   if(mapped.kind!=="FOUND"){if(mapped.kind==="MISMATCH"||c.attempt>=10)await this.domain.finish(c,{kind:"QUARANTINE",code:mapped.kind});else await this.retry(c,mapped.kind);return;}
   const ctx=mapped.context;
   // Charge.refunded events require a complete provider refund scan, not trusting webhook totals.
