@@ -19,10 +19,10 @@
     "eslint": "9.39.1",
     "typescript": "5.9.3",
     "typescript-eslint": "8.48.0",
-    "vitest": "4.0.18",
+    "vitest": "4.1.0",
     "prettier": "3.6.2"
   },
   "dependencies": {
-    "zod": "4.1.13"
+    "zod": "4.6.6"
   }
 }
