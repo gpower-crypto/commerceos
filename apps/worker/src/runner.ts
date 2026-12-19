@@ -105,7 +105,7 @@ export class Runner{
   const retrieve=(revision:number|null):Promise<ReadResult>=>kind==="REFUND"?this.stripe.retrieveRefund(id,revision):kind==="CHECKOUT"?this.stripe.retrieveCheckout(id,revision):this.stripe.retrievePayment(id,revision);
   let mapped=await this.domain.findMappedOperation(c,{account:hint.event.account,kind,objectId:id});
   if(mapped.kind==="UNMAPPED"){
-   const r=await retrieve(null);if(r.kind!=="OBSERVED"){await this.retry(c,r.code);return;}
+   const r=await retrieve(null);if(r.kind!=="OBSERVED"){if(r.kind==="MISMATCH"||c.attempt>=10)await this.domain.finish(c,{kind:"QUARANTINE",code:r.code});else await this.retry(c,r.code);return;}
    mapped=await this.domain.lookupOperation(c,r.value);
    if(mapped.kind==="UNMAPPED"&&r.value.kind==="REFUND"){
     const payment=await this.domain.findMappedOperation(c,{account:r.value.account,kind:"PAYMENT",objectId:r.value.paymentIntentId});
