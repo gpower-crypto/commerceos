@@ -3,6 +3,7 @@ import {Id,Instant,PositiveMoney,Money,Fingerprint,Reason,Note} from "./schemas.
 export const AI_POLICY_VERSION=1 as const;
 export const AI_PROMPT_VERSION="refund-case-v1" as const;
 export const AiTool=z.enum(["get_order","get_refund_policy"]);
+export type AiTool=z.infer<typeof AiTool>;
 export const AiCase=z.strictObject({caseText:z.string().trim().min(1).max(1200),attestedAmountMinor:PositiveMoney.nullable(),attestedReason:Reason.nullable()});
 export type AiCase=z.infer<typeof AiCase>;
 export const ToolPlan=z.strictObject({tools:z.array(AiTool).max(2)});

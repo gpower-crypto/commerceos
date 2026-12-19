@@ -7,10 +7,11 @@ import {CommerceCommands} from "../../../packages/db/src/commerce.js";
 import {CommerceReads} from "../../../packages/db/src/reads.js";
 import {reserveStock} from "../../../packages/db/src/reserve.js";
 import {DomainError} from "../../../packages/domain/src/errors.js";
+import type {AiProposalService} from "./ai/service.js";
 
 export type Identity={userId:string;csrfToken:string};
 export type IdentityProvider={resolve(req:Request):Promise<Identity|null>;logout(req:Request,res:Response):Promise<void>};
-export type AppConfig={origin:string;staticDir?:string;maintenance?:boolean;commit?:string;mutationLimit?:number;logRequests?:boolean;identity:IdentityProvider;commands:CommerceCommands;reads:CommerceReads;immediateCheckout?:(jobId:string)=>Promise<void>;webhook?:(raw:Buffer,signature:string)=>Promise<{status:200|400|503}>};
+export type AppConfig={origin:string;staticDir?:string;maintenance?:boolean;commit?:string;mutationLimit?:number;logRequests?:boolean;ai?:AiProposalService;identity:IdentityProvider;commands:CommerceCommands;reads:CommerceReads;immediateCheckout?:(jobId:string)=>Promise<void>;webhook?:(raw:Buffer,signature:string)=>Promise<{status:200|400|503}>};
 function secureEqual(a:string,b:string){const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y);}
 export function createApp(config:AppConfig){
  const app=express();app.disable("x-powered-by");
@@ -33,6 +34,8 @@ export function createApp(config:AppConfig){
  app.get("/api/v1/session",async(req,res)=>{const i=await identity(req);res.json(await config.reads.session(i.userId,i.csrfToken));});
  app.post("/api/v1/session/logout",async(req,res)=>{const i=await identity(req);if(req.get("origin")!==config.origin||!secureEqual(req.get("x-csrf-token")??"",i.csrfToken))throw new DomainError("CSRF_INVALID");await config.identity.logout(req,res);res.sendStatus(204);});
  const p="/api/v1/tenants/:tenantId";
+ app.get("/api/v1/ai/status",async(req,res)=>{await identity(req);res.json(config.ai?.availability()??{enabled:false,mode:null});});
+ if(config.ai){const ai=config.ai;app.post(p+"/orders/:id/ai/proposals",async(req,res)=>{const a=await mutation(req,res);res.json(await ai.propose(a.actor,id(req),a.key,req.body));});app.post(p+"/ai/proposals/:id/request",async(req,res)=>{const a=await mutation(req,res);res.status(201).json(await ai.confirm(a.actor,id(req),a.key,req.body));});}
  app.get(p+"/orders",async(req,res)=>res.json(await config.reads.orders(await actor(req,res),OrdersQuery.parse(req.query))));
  app.get(p+"/orders/:id",async(req,res)=>res.json(await config.reads.order(await actor(req,res),id(req))));
  app.get(p+"/inventory",async(req,res)=>res.json(await config.reads.inventory(await actor(req,res),InventoryQuery.parse(req.query))));

@@ -20,6 +20,7 @@ try{
  await db.query("GRANT SELECT,INSERT,UPDATE ON orders,reservations,payments,refunds,operations,jobs,webhook_inbox TO commerceos_runtime");
  await db.query("GRANT SELECT,INSERT ON command_receipts,activity TO commerceos_runtime");
  await db.query("GRANT SELECT,INSERT,UPDATE,DELETE ON sessions TO commerceos_runtime");
+ if((await db.query("SELECT to_regclass('public.ai_proposals') AS name")).rows[0].name){await db.query("GRANT SELECT,INSERT ON ai_proposals TO commerceos_runtime");await db.query("GRANT UPDATE(consumed_refund_id,consumed_at) ON ai_proposals TO commerceos_runtime");}
  await db.query("GRANT EXECUTE ON FUNCTION lock_active_membership(uuid,uuid) TO commerceos_runtime");
  // Remove accidental write grants on identity/catalog/audit tables and public schema creation.
  await db.query("REVOKE INSERT,UPDATE,DELETE,TRUNCATE ON tenants,users,memberships,catalog_skus,schema_migrations FROM commerceos_runtime");
