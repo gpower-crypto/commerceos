@@ -34,8 +34,8 @@ jobs:
         run: |
           git config user.email integration-ci@example.invalid
           git config user.name integration-ci
-          git merge --no-edit bb5a955acf53961bf31c448cb0cd208eebe144ab
-          git merge --no-edit 15a588192daff1817104acc08a156e5f57101fd9
+          git merge --no-edit b59a049506088a5126be7ac37c9a6913ab37574b
+          git merge --no-edit 33133bdd6839b655ffa964bc46cb9739ca2c56ad
           git merge --no-edit 287b10a8bfcf658ea5c5731fc884fbeb08ff3b9e
           git log -5 --oneline
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -49,8 +49,15 @@ jobs:
       - run: pnpm --filter @commerceos/worker exec tsc --noEmit -p tsconfig.json
       - run: pnpm --filter @commerceos/web exec tsc --noEmit -p tsconfig.json
       - run: pnpm build
-      - run: pnpm --filter @commerceos/web exec vite build
+      - run: node scripts/local-build.mjs
+      - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm exec vitest run
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: integrated-order-detail
+          path: test-results/integrated
+          if-no-files-found: warn
       - run: pnpm --filter @commerceos/worker exec node scripts/verify-stripe.mjs
       - run: pnpm audit --audit-level moderate
       - run: git diff --exit-code -- pnpm-lock.yaml
