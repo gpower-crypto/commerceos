@@ -34,7 +34,7 @@ jobs:
         run: |
           git config user.email integration-ci@example.invalid
           git config user.name integration-ci
-          git merge --no-edit b59a049506088a5126be7ac37c9a6913ab37574b
+          git merge --no-edit b70273d7f580592d6573b3e98284ffb1ebe7d9df
           git merge --no-edit b881fc85057873dde14826b3d2c650c5adb453fa
           git merge --no-edit 287b10a8bfcf658ea5c5731fc884fbeb08ff3b9e
           git log -5 --oneline
