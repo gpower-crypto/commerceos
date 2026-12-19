@@ -1,4 +1,5 @@
-import type {Pool} from "pg";
+import type {createPool} from "../../../../packages/db/src/pool.js";
+type Pool=ReturnType<typeof createPool>;
 import {randomUUID} from "node:crypto";
 import {AiCase,AiProposal,AiConfirm,AiSnapshot,AI_POLICY_VERSION} from "../../../../packages/contracts/src/ai.js";
 import type {AiResult,AiSnapshot as Snapshot,AiProposal as Proposal} from "../../../../packages/contracts/src/ai.js";
@@ -45,7 +46,7 @@ export class AiProposalService{
   let decision:Awaited<ReturnType<typeof evaluateCase>>;
   try{decision=await evaluateCase(this.model,input,context);}finally{this.active--;}
   if(decision.kind==="ABSTAIN")return decision;
-  return tx(this.pool,async db=>{
+  return tx<AiResult>(this.pool,async db=>{
    requireRole(await member(db,a),"operator");
    // Same-key concurrent proposals serialize before any aggregate locks. No external IO in tx.
    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[JSON.stringify(["ai-proposal",a.tenantId,a.actorId,key])]);

@@ -11,6 +11,7 @@ const reply=(output:unknown):ModelReply=>({output,inputTokens:0,outputTokens:0})
 // Deterministic simulator for the explicitly labelled local review and repeatable evals only.
 export class FixtureProposalModel implements ProposalModel{
  readonly mode="simulation" as const;readonly id="fixture-refund-v1";
+ constructor(){if(process.env.NODE_ENV!=="test")throw Error("Fixture model is test-only");}
  async selectTools(_input:AiCase){return reply({tools:["get_order","get_refund_policy"]});}
  async decide(input:AiCase,context:EvidenceContext){
   const valid=input.attestedAmountMinor!==null&&input.attestedReason!==null&&context.order.eligible&&input.attestedAmountMinor<=context.order.refundableMinor;

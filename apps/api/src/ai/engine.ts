@@ -23,9 +23,10 @@ export async function evaluateCase(model:ProposalModel,input:AiCase,snapshot:AiS
   const checked=ToolPlan.safeParse(plan.output);if(!checked.success)return abstain("INVALID_MODEL_OUTPUT");
   if(checked.data.tools.length===0)return abstain("MODEL_ABSTAINED");
   if(new Set(checked.data.tools).size!==2)return abstain("EVIDENCE_MISMATCH");
-  // Dispatch only these two functions, using server-resolved order context; no model-supplied IDs.
-  const context:EvidenceContext={order:snapshot,policy,evidenceIds:evidence.map(e=>e.id)};
-  tools=checked.data.tools;
+  // Only these named read functions exist; they return the server-resolved snapshot and fixed policy.
+  const readTools={get_order:()=>snapshot,get_refund_policy:()=>policy};
+  for(const name of checked.data.tools){readTools[name]();tools.push(name);}
+  const context:EvidenceContext={order:readTools.get_order(),policy:readTools.get_refund_policy(),evidenceIds:evidence.map(e=>e.id)};
   const result=await model.decide(input,context);inputTokens+=result.inputTokens;outputTokens+=result.outputTokens;
   const parsed=AiDecision.safeParse(result.output);if(!parsed.success)return abstain("INVALID_MODEL_OUTPUT");
   const d=parsed.data;
