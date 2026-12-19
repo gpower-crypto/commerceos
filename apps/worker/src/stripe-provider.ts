@@ -61,3 +61,17 @@ export async function dispatchClaim(domain:DurableJobPort,stripe:StripePort,clai
  return send(stripe,grant);
 }
 function send(stripe:StripePort,g:DispatchGrant){switch(g.mutation.kind){case "CHECKOUT_CREATE":return stripe.createCheckout(g.mutation.intent,g.permit);case "CHECKOUT_EXPIRE":return stripe.expireCheckout(g.mutation.intent,g.permit);case "REFUND_SUBMIT":return stripe.createRefund(g.mutation.intent,g.permit);}}
+
+// Verify the configured sandbox account and card-only payment-method configuration before serving.
+export async function verifySandboxConfiguration(stripe:Stripe,expectedAccount:string,configurationId:string){
+ if(!sandboxClients.has(stripe))throw Error("Sandbox client required");
+ const account=await stripe.accounts.retrieve();
+ if(account.id!==expectedAccount)throw Error("Stripe account mismatch");
+ const config=await stripe.paymentMethodConfigurations.retrieve(configurationId);
+ const data=config as unknown as Record<string,unknown>;
+ if(data.id!==configurationId||data.active!==true)throw Error("Inactive or mismatched payment-method configuration");
+ const methods=Object.entries(data).filter(([,v])=>v!==null&&typeof v==="object"&&"display_preference" in v);
+ const enabled=methods.filter(([,v])=>{const m=v as {available?:boolean;display_preference?:{value?:string}};return m.available===true&&m.display_preference?.value==="on";}).map(([k])=>k);
+ if(enabled.length!==1||enabled[0]!=="card")throw Error("Payment method configuration must enable card only");
+ return {account:account.id,configurationId};
+}
