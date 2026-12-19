@@ -36,8 +36,8 @@ jobs:
           git config user.name integration-ci
           git merge --no-edit 2e8a108688cdc84b4b20cb63cc4d837382117c26
           git merge --no-edit 5a05f3d33ff376a43b6da5f16768a4cb4cc000f5
-          git merge --no-edit c5e8ecf75fd23e341eecec3f952f8ce0f3b46665
-          git merge --no-edit f99400c028bb742fa69dbd552741635828a437e9
+          git merge --no-edit 4e39b5f36fec2f3f14648299493e425534499aea
+          git merge --no-edit 49f75bf0e45ab14734ec7589f98897958477574c
           git log -6 --oneline
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:

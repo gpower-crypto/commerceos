@@ -12,7 +12,7 @@ describe.skipIf(!url||new URL(url).port!=="55432")("standalone local review entr
   try{
    for(let i=0;i<200&&!logs.includes("LOCAL SIMULATED PRODUCT REVIEW:");i++){if(process.exitCode!==null)throw Error("Review entry exited: "+logs);await new Promise(r=>setTimeout(r,100));}
    expect(logs).toContain("LOCAL SIMULATED PRODUCT REVIEW:");
-   const ready=await fetch(origin+"/health/ready");expect(ready.status).toBe(200);expect((await ready.json()).schemaVersion).toBe(5);
+   const ready=await fetch(origin+"/health/ready");expect(ready.status).toBe(200);expect((await ready.json()).schemaVersion).toBe(6);
    browser=await chromium.launch();
    const operator=await browser.newContext({viewport:{width:1440,height:1000}}),finance=await browser.newContext({viewport:{width:1440,height:1000}});
    const page=await operator.newPage(),fp=await finance.newPage();
