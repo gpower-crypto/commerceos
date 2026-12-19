@@ -1,4 +1,4 @@
-import {afterAll,beforeAll,describe,expect,it} from "vitest";
+import {afterAll,afterEach,beforeAll,describe,expect,it} from "vitest";
 import {randomUUID} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import {createPool} from "../../packages/db/src/pool.js";
@@ -30,6 +30,12 @@ describe.skipIf(!dbUrl)("Deterministic failure and concurrency acceptance — re
   await pool.query("INSERT INTO memberships VALUES($1,$2,'operator'),($1,$3,'finance')",[ids.tenant,ids.operator,ids.finance]);
  });
  afterAll(async()=>{await pool.end();await admin.query("DROP SCHEMA IF EXISTS "+schema+" CASCADE");await admin.end();delete process.env.COMMERCEOS_TEST_AUTH;});
+ afterEach(async()=>{
+  const stocks=await pool.query("SELECT i.sku_id FROM inventory i LEFT JOIN LATERAL (SELECT COALESCE(sum(r.quantity) FILTER (WHERE r.status IN ('ACTIVE','CLOSING')),0) AS held,COALESCE(sum(r.quantity) FILTER (WHERE r.status='COMMITTED'),0) AS committed FROM reservations r WHERE r.tenant_id=i.tenant_id AND r.sku_id=i.sku_id) a ON true WHERE i.reserved<>a.held OR i.committed_lifetime<>a.committed OR i.reserved>i.on_hand OR i.reserved<0");
+  expect(stocks.rows).toEqual([]);
+  const money=await pool.query("SELECT p.id FROM payments p LEFT JOIN LATERAL (SELECT COALESCE(sum(r.amount_minor) FILTER (WHERE r.status IN ('REQUESTED','APPROVED','SUBMITTING','PENDING','UNKNOWN')),0) AS held,COALESCE(sum(r.amount_minor) FILTER (WHERE r.status='SUCCEEDED'),0) AS refunded FROM refunds r WHERE r.tenant_id=p.tenant_id AND r.payment_id=p.id) a ON true WHERE p.held_minor<>a.held OR p.refunded_minor<>a.refunded OR p.held_minor+p.refunded_minor>p.captured_minor");
+  expect(money.rows).toEqual([]);
+ });
  async function order(reserve=true){
   const sku=randomUUID();await pool.query("INSERT INTO catalog_skus(tenant_id,id,code,name,unit_price_minor) VALUES($1,$2,$3,'Field kit',10000)",[ids.tenant,sku,"SKU-"+sku.slice(0,8)]);
   await pool.query("INSERT INTO inventory(tenant_id,sku_id,on_hand) VALUES($1,$2,1)",[ids.tenant,sku]);
