@@ -5,7 +5,7 @@ export const STRIPE_SDK_VERSION = "23.4.0";
 export const STRIPE_API_VERSION = "2026-12-16.endive";
 export const ProviderKey = z.string().min(1).max(255);
 export const ParamsHash = z.string().regex(/^[0-9a-f]{64}$/);
-export const CheckoutIntent = z.strictObject({operationId:Id,tenantId:Id,orderId:Id,skuName:z.string().min(1),quantity:Quantity,unitPriceMinor:PositiveMoney,currency:Currency,expiresAt:Instant,successUrl:z.url(),cancelUrl:z.url()});
+export const CheckoutIntent = z.strictObject({operationId:Id,tenantId:Id,orderId:Id,skuName:z.string().min(1),quantity:Quantity,unitPriceMinor:PositiveMoney,currency:Currency,expiresAt:Instant,paymentMethodConfiguration:z.string().regex(/^pmc_[A-Za-z0-9_]+$/),successUrl:z.url(),cancelUrl:z.url()});
 export const RefundIntent = z.strictObject({operationId:Id,paymentIntentId:z.string().regex(/^pi_/),amountMinor:PositiveMoney,currency:Currency});
 export const ExpireIntent = z.strictObject({operationId:Id,sessionId:z.string().regex(/^cs_/)});
 export const Mutation = z.discriminatedUnion("kind",[
@@ -19,7 +19,7 @@ export type Mutation = z.infer<typeof Mutation>;
 export function canonicalMutation(input:Mutation):string {
  const m=Mutation.parse(input);
  switch(m.kind){
-  case "CHECKOUT_CREATE": {const i=m.intent;return JSON.stringify(["commerceos/stripe/v1",m.kind,i.operationId,i.tenantId,i.orderId,i.skuName,i.quantity,i.unitPriceMinor,i.currency,i.expiresAt,i.successUrl,i.cancelUrl]);}
+  case "CHECKOUT_CREATE": {const i=m.intent;return JSON.stringify(["commerceos/stripe/v1",m.kind,i.operationId,i.tenantId,i.orderId,i.skuName,i.quantity,i.unitPriceMinor,i.currency,i.expiresAt,i.paymentMethodConfiguration,i.successUrl,i.cancelUrl]);}
   case "CHECKOUT_EXPIRE": return JSON.stringify(["commerceos/stripe/v1",m.kind,m.intent.operationId,m.intent.sessionId]);
   case "REFUND_SUBMIT": {const i=m.intent;return JSON.stringify(["commerceos/stripe/v1",m.kind,i.operationId,i.paymentIntentId,i.amountMinor,i.currency]);}
  }

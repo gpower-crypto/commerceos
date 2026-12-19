@@ -1,0 +1,5 @@
+# W3 order detail vertical slice
+
+Fixture-only working React preview. Not a deployed application; no actual payment, refund, authorization, external Checkout or persistence. All fixture commands explicitly simulate server responses. The preview entry is deliberately separate from the future production entry. Do not serve this fixture preview in the deployed application.
+
+From the root: pnpm install --frozen-lockfile, then pnpm --filter @commerceos/web exec vite --host 127.0.0.1. Preview at the printed local URL. Build with pnpm --filter @commerceos/web exec vite build, typecheck with pnpm --filter @commerceos/web exec tsc --noEmit -p tsconfig.json. Review the actual working slice with role/scenario controls before extending to remaining screens. Actual API integration, route navigation, audit feed, pending polling, responsive and accessibility verification remain W3 work.

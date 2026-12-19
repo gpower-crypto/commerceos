@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Id, Instant, Version, Job, InboxEvent, Operation, OperationKind, Receipt, Role } from "./schemas.js";
+import { Id, Instant, Version, Job, InboxEvent, Operation, OperationKind, OperationState, Receipt, Role } from "./schemas.js";
 import { Mutation, ParamsHash, ProviderKey, ProviderObservation, RefundObservation, ProviderFailure, DispatchGrant } from "./provider.js";
 
 export type ActorContext = Readonly<{tenantId:string;actorId:string;roles:readonly z.infer<typeof Role>[];requestId:string}>;
@@ -16,7 +16,7 @@ export interface WebhookInboxPort {
 }
 export const OperationContext=z.strictObject({
  tenantId:Id,orderId:Id,paymentId:Id,refundId:Id.nullable(),operationId:Id,kind:OperationKind,checkoutCreateOperationId:Id,
- revision:Version,account:z.string().min(1),reservationExpiresAt:Instant,
+ state:OperationState.optional(),revision:Version,account:z.string().min(1),reservationExpiresAt:Instant,
  checkoutSessionId:z.string().regex(/^cs_/).nullable(),paymentIntentId:z.string().regex(/^pi_/).nullable(),refundIdAtProvider:z.string().regex(/^re_/).nullable(),
  firstPossibleSubmitAt:Instant.nullable(),mutation:Mutation.nullable(),paramsHash:ParamsHash.nullable(),key:ProviderKey.nullable()
 }).refine(c=>c.mutation===null?(c.paramsHash===null&&c.key===null):(c.mutation.kind===c.kind&&c.mutation.intent.operationId===c.operationId&&c.paramsHash!==null&&c.key!==null),{message:"Inconsistent persisted operation context"});
