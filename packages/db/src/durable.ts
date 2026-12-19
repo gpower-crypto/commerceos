@@ -23,7 +23,7 @@ async function readContext(db:DB,t:string,id:string):Promise<OperationContext|nu
  const hold=(await db.query<{expires_at:Date}>("SELECT expires_at FROM reservations WHERE tenant_id=$1 AND order_id=$2",[t,p.order_id])).rows[0];
  if(!checkout||!hold)return null;
  const refund=op.refund_id?(await db.query<RefundRow>("SELECT * FROM refunds WHERE tenant_id=$1 AND id=$2",[t,op.refund_id])).rows[0]:null;
- return OperationContext.parse({tenantId:t,orderId:p.order_id,paymentId:p.id,refundId:op.refund_id,operationId:op.id,kind:op.kind,checkoutCreateOperationId:checkout.id,revision:Number(p.version),account:p.account,reservationExpiresAt:hold.expires_at.toISOString(),checkoutSessionId:p.checkout_session_id,paymentIntentId:p.payment_intent_id,refundIdAtProvider:refund?.provider_id??null,firstPossibleSubmitAt:iso(op.first_possible_submit_at),mutation:op.mutation,paramsHash:op.params_hash,key:op.provider_key});
+ return OperationContext.parse({tenantId:t,orderId:p.order_id,paymentId:p.id,refundId:op.refund_id,operationId:op.id,kind:op.kind,state:op.state,checkoutCreateOperationId:checkout.id,revision:Number(p.version),account:p.account,reservationExpiresAt:hold.expires_at.toISOString(),checkoutSessionId:p.checkout_session_id,paymentIntentId:p.payment_intent_id,refundIdAtProvider:refund?.provider_id??null,firstPossibleSubmitAt:iso(op.first_possible_submit_at),mutation:op.mutation,paramsHash:op.params_hash,key:op.provider_key});
 }
 async function lockContext(db:DB,t:string,id:string){
  const initial=(await db.query<OpRow>(readOp+" WHERE op.tenant_id=$1 AND op.id=$2",[t,id])).rows[0];if(!initial)return null;
@@ -106,10 +106,10 @@ export class PgDurable implements WebhookInboxPort,DurableJobPort{
    const j=(await db.query<{lease_until:Date}>("SELECT lease_until FROM jobs WHERE id=$1",[c.job.jobId])).rows[0]!;
    const deadline=dispatchWindow({nowMs:now.getTime(),leaseUntilMs:j.lease_until.getTime(),firstPossibleSubmitMs:first.getTime(),timeoutMs});if(deadline===null)return null;
    if(m.kind==="CHECKOUT_CREATE"){
-    if(o.status!=="PAYMENT_PENDING"||!hold||!["ACTIVE","CLOSING"].includes(hold.status)||p.checkout_session_id||hold.expires_at<=now&&!op.first_possible_submit_at)return null;
-    if(!op.first_possible_submit_at&&Date.parse(m.intent.expiresAt)<now.getTime()+30*60*1000)return null;
+    if(o.status!=="PAYMENT_PENDING"||!hold||hold.status!=="ACTIVE"||p.checkout_session_id||hold.expires_at<=now)return null;
+    if(Date.parse(m.intent.expiresAt)<now.getTime()+30*60*1000)return null;
    }else if(m.kind==="CHECKOUT_EXPIRE"){
-    if(!hold||hold.status!=="CLOSING"||p.checkout_session_id!==m.intent.sessionId||p.status==="SUCCEEDED")return null;
+    if(!hold||hold.status!=="CLOSING"||p.checkout_session_id!==m.intent.sessionId||p.status==="SUCCEEDED"||p.checkout_status==="expired"||p.checkout_status==="complete")return null;
    }else{
     if(!r||!["APPROVED","SUBMITTING","UNKNOWN"].includes(r.status)||o.status!=="PAID"||p.status!=="SUCCEEDED"||p.payment_intent_id!==m.intent.paymentIntentId||Number(r.amount_minor)!==m.intent.amountMinor||r.fingerprint!==fingerprint(t,o,p,r)||p.active_refund_id&&p.active_refund_id!==r.id||Number(p.held_minor)<Number(r.amount_minor))return null;
     if(!approved||pre?.approver_id!==r.approver_id){
@@ -137,6 +137,7 @@ export class PgDurable implements WebhookInboxPort,DurableJobPort{
     const terminal=["SUCCEEDED","FAILED","CANCELED","REJECTED","WITHDRAWN","EXPIRED"].includes(r.status),next=v.status==="succeeded"?"SUCCEEDED":v.status==="failed"?"FAILED":v.status==="canceled"?"CANCELED":"PENDING";
     if(terminal){if(next===r.status)return "APPLIED";return freeze(db,t,x,c);}
     if(!["SUBMITTING","PENDING","UNKNOWN"].includes(r.status)||p.active_refund_id!==r.id)return freeze(db,t,x,c);
+    if(r.status==="PENDING"&&next==="PENDING"&&r.provider_id===v.refundId){await db.query("UPDATE refunds SET last_checked_at=clock_timestamp(),next_check_at=clock_timestamp()+interval '5 seconds' WHERE tenant_id=$1 AND id=$2",[t,r.id]);return "APPLIED";}
     await db.query("UPDATE refunds SET status=$3,provider_id=$4,last_checked_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",[t,r.id,next,v.refundId]);
     if(next!=="PENDING"){
      await db.query("UPDATE payments SET held_minor=held_minor-$3,refunded_minor=refunded_minor+$4,active_refund_id=NULL WHERE tenant_id=$1 AND id=$2",[t,p.id,r.amount_minor,next==="SUCCEEDED"?r.amount_minor:0]);
@@ -150,6 +151,7 @@ export class PgDurable implements WebhookInboxPort,DurableJobPort{
     if(p.checkout_session_id&&p.checkout_session_id!==v.sessionId||!p.checkout_session_id&&v.operationId!==original.id||p.payment_intent_id&&v.paymentIntentId&&p.payment_intent_id!==v.paymentIntentId)return freeze(db,t,x,c);
     if(p.status==="SUCCEEDED"&&v.status!=="complete")return "APPLIED";
     if(p.status==="CANCELED_NO_PAY"&&v.status!=="expired")return freeze(db,t,x,c);
+    if(p.checkout_session_id===v.sessionId&&p.checkout_status===v.status&&p.payment_intent_id===(v.paymentIntentId??p.payment_intent_id)&&v.status==="open"&&hold?.status==="ACTIVE"&&p.status==="AWAITING_PAYMENT"&&op.state==="SUCCEEDED"){await db.query("UPDATE payments SET last_checked_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",[t,p.id]);return "APPLIED";}
     await db.query("UPDATE payments SET checkout_session_id=$3,payment_intent_id=COALESCE(payment_intent_id,$4),checkout_status=$6,checkout_url=CASE WHEN $7='CLOSING' THEN NULL ELSE $5 END,status=CASE WHEN status IN ('SUCCEEDED','CANCELED_NO_PAY') THEN status WHEN $6='open' AND $7<>'CLOSING' THEN 'AWAITING_PAYMENT' ELSE 'VERIFYING' END WHERE tenant_id=$1 AND id=$2",[t,p.id,v.sessionId,v.paymentIntentId,v.status==="open"?v.url:null,v.status,hold?.status??"ACTIVE"]);
     await state(db,t,op.id,"SUCCEEDED");
     // No-pay requires expired checkout AND no PI, or a separate canonical canceled PI read.
@@ -167,7 +169,7 @@ export class PgDurable implements WebhookInboxPort,DurableJobPort{
     await db.query("UPDATE inventory SET reserved=reserved-$3,on_hand=on_hand-$3,committed_lifetime=committed_lifetime+$3 WHERE tenant_id=$1 AND sku_id=$2",[t,o.sku_id,hold.quantity]);
     await db.query("UPDATE reservations SET status='COMMITTED' WHERE tenant_id=$1 AND id=$2",[t,hold.id]);
     await db.query("UPDATE payments SET payment_intent_id=$3,captured_minor=$4,status='SUCCEEDED',checkout_url=NULL WHERE tenant_id=$1 AND id=$2",[t,p.id,v.paymentIntentId,v.amountReceivedMinor]);
-    await db.query("UPDATE orders SET status='PAID' WHERE tenant_id=$1 AND id=$2",[t,o.id]);await state(db,t,op.id,"SUCCEEDED");await touch(db,t,x);await log(db,t,c,o.id,"PAYMENT_CONFIRMED",o.status,"PAID","ORDER",v.amountReceivedMinor);return "APPLIED";
+    await db.query("UPDATE orders SET status='PAID' WHERE tenant_id=$1 AND id=$2",[t,o.id]);await state(db,t,op.id,"SUCCEEDED");await touch(db,t,x);await log(db,t,c,o.id,"STOCK_COMMITTED",hold.status,"COMMITTED");await log(db,t,c,o.id,"PAYMENT_CONFIRMED",o.status,"PAID","ORDER",v.amountReceivedMinor);return "APPLIED";
    }
    if(p.status==="SUCCEEDED")return v.status==="canceled"?freeze(db,t,x,c):"APPLIED";
    if(v.status==="canceled"&&v.amountReceivedMinor===0&&p.checkout_status==="expired"&&hold&&["ACTIVE","CLOSING"].includes(hold.status)){
