@@ -1,0 +1,97 @@
+name: Workstream initial checkpoints
+on:
+  push:
+    branches: [work/W4-delivery]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: workstream-checkpoints-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  w1:
+    name: W1 PostgreSQL initial slice
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: commerceos_test
+          POSTGRES_USER: commerceos_local
+          POSTGRES_PASSWORD: commerceos_local_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U commerceos_local -d commerceos_test"
+          --health-interval 2s --health-timeout 3s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgresql://commerceos_local:commerceos_local_only@127.0.0.1:5432/commerceos_test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 6bbfcded1fa28941d2e25c55ae2735006770cb60
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - run: npm install --global pnpm@10.24.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm exec vitest run packages/db/src/reserve.integration.test.ts
+  w2:
+    name: W2 Stripe boundary
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: d232f5f54dd75fe5352f2025dd37a52faa8b0b4d
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - run: npm install --global pnpm@10.24.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @commerceos/worker exec tsc --noEmit -p tsconfig.json
+      - run: pnpm exec vitest run apps/worker/src/webhook.test.ts
+      - run: pnpm build
+      - run: pnpm --filter @commerceos/worker exec node scripts/verify-stripe.mjs
+  w3:
+    name: W3 order-detail preview
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: d00729c60d9928c52e084d1807ccfd5a96b5e854
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - run: npm install --global pnpm@10.24.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @commerceos/web exec tsc --noEmit -p tsconfig.json
+      - run: pnpm --filter @commerceos/web exec vite build
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright test --config tests/browser/playwright.config.ts
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: w3-order-detail-evidence
+          path: test-results/w3
+          if-no-files-found: warn
+  w4:
+    name: W4 local Compose configuration
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: docker compose config --quiet
+      - run: docker compose up -d --wait db
+      - run: docker compose exec -T db psql -U commerceos_local -d commerceos_test -c 'select version();'
+      - if: always()
+        run: docker compose down
