@@ -17,7 +17,7 @@ export async function lockRefund(db:DB,t:string,id:string){const r=(await db.que
 export async function reservation(db:DB,t:string,id:string){return (await db.query<ReservationRow>("SELECT id,status,quantity,expires_at,close_reason FROM reservations WHERE tenant_id=$1 AND order_id=$2 FOR UPDATE",[t,id])).rows[0];}
 export function fingerprint(t:string,o:OrderRow,p:PaymentRow,r:RefundRow){return "sha256:"+sha(canonicalApproval({tenantId:t,orderId:o.id,paymentId:p.id,refundId:r.id,amountMinor:Number(r.amount_minor),currency:"USD",reason:r.reason,note:r.note,requesterId:r.requester_id,policyVersion:r.policy_version,expiresAt:r.expires_at.toISOString()}));}
 const result=(resourceId:string,operationId:string|null=null)=>({resourceId,operationId});
-function event(db:DB,a:ActorContext,id:string,type:string,from:string|null,to:string,aggregate:"ORDER"|"REFUND"="ORDER",amount?:number){return audit(db,{tenantId:a.tenantId,id,type,aggregate,actorId:a.actorId,kind:"USER",correlation:a.requestId,from,to,...(amount===undefined?{}:{amount})});}
+function event(db:DB,a:ActorContext,id:string,type:string,from:string|null,to:string,aggregate:"ORDER"|"REFUND"="ORDER",amount?:number,summary?:string){return audit(db,{tenantId:a.tenantId,id,type,aggregate,actorId:a.actorId,kind:"USER",correlation:a.requestId,from,to,...(amount===undefined?{}:{amount}),...(summary===undefined?{}:{summary})});}
 async function touch(db:DB,t:string,p:string,o:string){await db.query("UPDATE payments SET version=version+1 WHERE tenant_id=$1 AND id=$2",[t,p]);await db.query("UPDATE orders SET version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2",[t,o]);}
 export type CheckoutConfig={account:string;origin:string;paymentMethodConfiguration:string};
 export class CommerceCommands{
@@ -100,7 +100,7 @@ export class CommerceCommands{
    }
    const status=decision==="reject"?"REJECTED":"WITHDRAWN";
    await db.query("UPDATE refunds SET status=$3,approver_id=$4 WHERE tenant_id=$1 AND id=$2",[t,id,status,decision==="reject"?a.actorId:null]);
-   await db.query("UPDATE payments SET held_minor=held_minor-$3 WHERE tenant_id=$1 AND id=$2",[t,p.id,r.amount_minor]);await touch(db,t,p.id,o.id);await event(db,a,id,"REFUND_"+status,"REQUESTED",status,"REFUND",Number(r.amount_minor));return result(id);
+   await db.query("UPDATE payments SET held_minor=held_minor-$3 WHERE tenant_id=$1 AND id=$2",[t,p.id,r.amount_minor]);await touch(db,t,p.id,o.id);await event(db,a,id,"REFUND_"+status,"REQUESTED",status,"REFUND",Number(r.amount_minor),decision==="reject"&&"comment" in body&&typeof body.comment==="string"?"Finance rejection: "+body.comment:undefined);return result(id);
   });});
  }
 }
