@@ -28,7 +28,7 @@ export class CommerceCommands{
    return command(db,a,"POST /orders",key,body,201,async()=>{
     const sku=(await db.query<{unit_price_minor:string}>("SELECT unit_price_minor FROM catalog_skus WHERE tenant_id=$1 AND id=$2",[a.tenantId,body.skuId])).rows[0];
     if(!sku)throw new DomainError("NOT_FOUND");if(Number(sku.unit_price_minor)*body.quantity>100000000)throw new DomainError("VALIDATION_ERROR");
-    const id=randomUUID();await db.query("INSERT INTO orders(tenant_id,id,number,sku_id,quantity,unit_price_minor) VALUES($1,$2,$3,$4,$5,$6)",[a.tenantId,id,"CO-"+id.toUpperCase(),body.skuId,body.quantity,sku.unit_price_minor]);await event(db,a,id,"ORDER_CREATED",null,"DRAFT");return result(id);
+    const id=randomUUID();await db.query("INSERT INTO orders(tenant_id,id,number,sku_id,quantity,unit_price_minor) VALUES($1,$2,$3,$4,$5,$6)",[a.tenantId,id,"CO-"+id.slice(0,12).replaceAll("-","").toUpperCase(),body.skuId,body.quantity,sku.unit_price_minor]);await event(db,a,id,"ORDER_CREATED",null,"DRAFT");return result(id);
    });
   });
  }
@@ -53,7 +53,7 @@ export class CommerceCommands{
  }
  async cancel(a:ActorContext,id:string,key:string,expectedVersion?:number){
   const body=VersionedCommand.parse(expectedVersion===undefined?{}:{expectedVersion});
-  return tx(this.pool,async db=>{requireRole(await member(db,a),"operator");return command(db,a,"POST /orders/"+id+"/cancel",key,body,200,async()=>{
+  return tx(this.pool,async db=>{requireRole(await member(db,a),"operator");return command(db,a,"POST /orders/"+id+"/cancel",key,body,result=>result.operationId?202:200,async()=>{
    const t=a.tenantId,o=await lockOrder(db,t,id);await lockStock(db,t,o);const h=await reservation(db,t,id);
    if(expectedVersion!==undefined&&Number(o.version)!==expectedVersion)throw new DomainError("INVALID_TRANSITION");
    if(!["DRAFT","RESERVED","PAYMENT_PENDING"].includes(o.status))throw new DomainError("INVALID_TRANSITION");
