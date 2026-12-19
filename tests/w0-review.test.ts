@@ -1,7 +1,7 @@
 import { describe,it,expect } from "vitest";
 import { createHash } from "node:crypto";
-import { ApprovalTerms,canonicalApproval,canonicalMutation,DispatchGrant,canDispatch,dispatchWindow,VerifiedEventHint,OperationContext,ProviderObservation,SAFE_RETRY_MS,STRIPE_API_VERSION,STRIPE_SDK_VERSION } from "../packages/contracts/src/index.js";
-import type { DurableJobPort,WebhookInboxPort,OperationQueryPort,CheckoutCommandPort,StripePort,JobClaim,Mutation,ProviderObservation as Observation } from "../packages/contracts/src/index.js";
+import { ApprovalTerms,canonicalApproval,canonicalMutation,DispatchGrant,canDispatch,dispatchWindow,VerifiedEventHint,OperationContext,ProviderObservation,SAFE_RETRY_MS,STRIPE_API_VERSION,STRIPE_SDK_VERSION,RefundObservation } from "../packages/contracts/src/index.js";
+import type { DurableJobPort,WebhookInboxPort,OperationQueryPort,CheckoutCommandPort,StripePort,JobClaim,Mutation } from "../packages/contracts/src/index.js";
 import { ids,job,event,refundObservation,approvalTerms,fingerprint,now,holdExpiry } from "./fixtures/commerce.js";
 import { sessions,orderByRole,approvalsByRole,refundDetails,pages,foreignIds,operations,accessErrors } from "./fixtures/operator.js";
 
@@ -15,19 +15,22 @@ if(deadline===null)throw new Error("Invalid fixture deadline");
 const grant=DispatchGrant.parse({permit:{jobId:ids.job,leaseToken:ids.lease,operationId:ids.operation,kind:"REFUND_SUBMIT",key:"cos:refund:"+ids.operation,paramsHash,expectedRevision:5,issuedAt:now,firstPossibleSubmitAt:now,leaseUntil,dispatchNotAfter:new Date(deadline).toISOString(),timeoutMs:10000},mutation:refundMutation});
 const context=OperationContext.parse({tenantId:ids.tenant,orderId:ids.order,paymentId:ids.payment,refundId:ids.refund,operationId:ids.operation,kind:"REFUND_SUBMIT",checkoutCreateOperationId:"80000000-0000-4000-8000-000000000002",revision:5,account:"sandbox-config-1",reservationExpiresAt:holdExpiry,checkoutSessionId:"cs_test_fixture",paymentIntentId:"pi_fixture",refundIdAtProvider:null,firstPossibleSubmitAt:now,mutation:refundMutation,paramsHash,key:grant.permit.key});
 const claim:JobClaim={job,leaseToken:ids.lease,leaseUntil,attempt:1};
+const inboxId="80000000-0000-4000-8000-000000000003",inboxJobId="90000000-0000-4000-8000-000000000002";
+const inboxClaim:JobClaim={...claim,job:{...job,kind:"INBOX_PROCESS",jobId:inboxJobId,tenantId:null,targetId:inboxId,operationId:null}};
 const hint=VerifiedEventHint.parse({event,checkoutSessionId:null,paymentIntentId:"pi_fixture",refundId:"re_fixture",operationHint:ids.operation});
 const validInput={grant,jobId:ids.job,leaseToken:ids.lease,computedParamsHash:paramsHash,wallNowMs:issued+100,elapsedSinceAuthorizationStartMs:100};
 
 // Compile-time and executable handoff only: fakes implement the actual interfaces.
 // This does NOT verify DB fencing, tenant authorization, Stripe side effects or durable recovery.
 function mockDomain():DurableJobPort & WebhookInboxPort & OperationQueryPort & CheckoutCommandPort{
+ const seen=new Set<string>();
  return {
-  async ingestVerifiedEvent(){return {kind:"STORED",inboxId:ids.operation,jobId:ids.job}},
-  async claim(){return claim},
-  async loadClaim(){return {kind:"OPERATION",context}},
+  async ingestVerifiedEvent(h){const key=h.event.account+":"+h.event.eventId;const duplicate=seen.has(key);seen.add(key);return {kind:duplicate?"DUPLICATE":"STORED",inboxId,jobId:inboxJobId}},
+  async claim(jobId){return jobId===inboxJobId?inboxClaim:claim},
+  async loadClaim(c){return c.job.kind==="INBOX_PROCESS"?{kind:"INBOX",hint}:{kind:"OPERATION",context}},
   async findMappedOperation(){return {kind:"FOUND",context}},
   async lookupOperation(){return {kind:"FOUND",context}},
-  async authorizeDispatch(){return grant},
+  async authorizeDispatch(c){return c.job.kind==="INBOX_PROCESS"?null:grant},
   async applyObservation(){return "APPLIED"},
   async applyRefundScan(){return "APPLIED"},
   async recordProviderFailure(){return "APPLIED"},
@@ -42,15 +45,26 @@ function mockProvider():StripePort{
  const failure={kind:"AMBIGUOUS",code:"FIXTURE_ONLY"} as const;
  return {
   async createCheckout(){return failure},async expireCheckout(){return failure},async retrieveCheckout(){return failure},async retrievePayment(){return failure},
-  async createRefund(){return {kind:"OBSERVED",value:{...refundObservation,kind:"REFUND"} as Extract<Observation,{kind:"REFUND"}>}},
-  async retrieveRefund(){return failure},async listRefunds(){return {kind:"OBSERVED",value:{items:[],nextCursor:null}}},async findCheckoutByIntent(){return {kind:"OBSERVED",value:{items:[],nextCursor:null}}}
+  async createRefund(){return {kind:"OBSERVED",value:RefundObservation.parse(refundObservation)}},
+  async retrieveRefund(id,revision){return {kind:"OBSERVED",value:RefundObservation.parse({...refundObservation,refundId:id,expectedRevision:revision})}},async listRefunds(){return {kind:"OBSERVED",value:{items:[],nextCursor:null}}},async findCheckoutByIntent(){return {kind:"OBSERVED",value:{items:[],nextCursor:null}}}
  };
 }
 describe("cross-workstream contracts",()=>{
  it("connects webhook ingestion, durable claim, stored intent, provider and guarded observation",async()=>{
   const domain=mockDomain(),stripe=mockProvider();
-  const stored=await domain.ingestVerifiedEvent(hint); const c=await domain.claim(stored.jobId);
-  expect(c).not.toBeNull();if(!c)throw new Error("No fixture claim");
+  const stored=await domain.ingestVerifiedEvent(hint);expect(stored.kind).toBe("STORED");
+  expect(await domain.ingestVerifiedEvent(hint)).toEqual({...stored,kind:"DUPLICATE"});
+  const inbox=await domain.claim(stored.jobId);if(!inbox)throw new Error("No inbox claim");
+  const inboxWork=await domain.loadClaim(inbox);if(inboxWork.kind!=="INBOX")throw new Error("No inbox hint");
+  const lookupRead=await stripe.retrieveRefund(inboxWork.hint.refundId??"",null);if(lookupRead.kind!=="OBSERVED")throw new Error("No canonical lookup");
+  expect(lookupRead.value.expectedRevision).toBeNull();
+  const mapped=await domain.lookupOperation(inbox,lookupRead.value);if(mapped.kind!=="FOUND")throw new Error("No mapping");
+  const current=await stripe.retrieveRefund(lookupRead.value.refundId,mapped.context.revision);if(current.kind!=="OBSERVED")throw new Error("No current observation");
+  expect(await domain.applyObservation(inbox,mapped.context,current.value)).toBe("APPLIED");
+  expect(await domain.authorizeDispatch(inbox,context.operationId,paramsHash,10000)).toBeNull();
+  expect(await domain.finish(inbox,{kind:"DONE"})).toBe(true);
+  // Separately exercise the persisted refund-submission job; inbox never authorizes a new mutation.
+  const c=await domain.claim(ids.job);expect(c).not.toBeNull();if(!c)throw new Error("No fixture claim");
   const work=await domain.loadClaim(c);expect(work.kind).toBe("OPERATION");if(work.kind!=="OPERATION")throw new Error("No fixture work");
   const g=await domain.authorizeDispatch(c,work.context.operationId,paramsHash,10000);if(!g||g.mutation.kind!=="REFUND_SUBMIT")throw new Error("No fixture grant");
   const result=await stripe.createRefund(g.mutation.intent,g.permit);expect(result.kind).toBe("OBSERVED");if(result.kind!=="OBSERVED")throw new Error("No fixture observation");
