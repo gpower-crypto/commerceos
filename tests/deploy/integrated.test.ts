@@ -142,4 +142,22 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
   await domain.finish(fresh!,{kind:"DONE"});
   await pool.query("INSERT INTO memberships VALUES($1,$2,'finance')",[ids.tenant,ids.finance]);
  },30000);
+ it("refuses a real DB dispatch beyond the safe retry horizon without releasing the hold",async()=>{
+  const requested=await request(ids.operator,prefix+"/orders/"+orderIdForBrowser+"/refunds","POST",{amountMinor:1000,reason:"OTHER",note:"Horizon uncertainty fixture"});expect(requested.status).toBe(201);
+  const refundId=Receipt.parse(requested.body).resourceId;
+  const view=await detail(ids.finance,orderIdForBrowser),fingerprint=view.refunds.find(r=>r.id===refundId)!.approvalFingerprint;
+  const approved=await request(ids.finance,prefix+"/refunds/"+refundId+"/approve","POST",{fingerprint});expect(approved.status).toBe(202);
+  const op=Receipt.parse(approved.body).operationId!;
+  // Explicitly simulate persisted evidence of a possible send 21h ago; no external call.
+  await pool.query("UPDATE operations SET first_possible_submit_at=clock_timestamp()-interval '21 hours',state='UNKNOWN' WHERE id=$1",[op]);
+  await pool.query("UPDATE refunds SET status='UNKNOWN' WHERE id=$1",[refundId]);
+  await pool.query("UPDATE payments SET active_refund_id=$1 WHERE tenant_id=$2",[refundId,ids.tenant]);
+  const job=(await pool.query<{id:string}>("SELECT id FROM jobs WHERE operation_id=$1 AND kind='REFUND_SUBMIT'",[op])).rows[0]!;
+  const claim=await domain.claim(job.id);expect(claim).not.toBeNull();const work=await domain.loadClaim(claim!);if(work.kind!=="OPERATION")throw Error("Missing operation");
+  expect(await domain.authorizeDispatch(claim!,op,work.context.paramsHash!,10000)).toBeNull();
+  expect(await domain.finish(claim!,{kind:"RETRY",code:"FIXTURE_HORIZON",nextRunAt:new Date().toISOString()})).toBe(true);
+  await runner.runOne(job.id);
+  expect(refundCalls).toBe(1);
+  const current=await detail(ids.operator,orderIdForBrowser);expect(current.payment?.heldMinor).toBe(1000);expect(current.refunds.find(r=>r.id===refundId)?.status).toBe("UNKNOWN");
+ },30000);
 });
