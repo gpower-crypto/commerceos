@@ -238,15 +238,28 @@ describe.skipIf(!url)("Integrated HTTP + PostgreSQL + worker (simulated provider
   expect(refundCalls).toBe(before);
   const current=await detail(ids.operator,orderIdForBrowser);expect(current.payment?.heldMinor).toBe(1000);expect(current.refunds.find(r=>r.id===refundId)?.status).toBe("UNKNOWN");
  },30000);
- it("measures indexed order summary listing against 2 tenants and 1,000 orders each",async()=>{
+ it("measures mixed-state list, detail and inventory at approved local scale",async()=>{
   for(const t of [ids.tenant,ids.foreignTenant]){
-   await pool.query("INSERT INTO catalog_skus(tenant_id,id,code,name,unit_price_minor) SELECT $1,gen_random_uuid(),'PERF-'||i,'Synthetic item '||i,1000+i FROM generate_series(1,50) AS i",[t]);
+   const actor=t===ids.tenant?ids.operator:ids.foreignUser;
+   await pool.query("INSERT INTO catalog_skus(tenant_id,id,code,name,unit_price_minor) SELECT $1,gen_random_uuid(),'PERF-'||i,'Synthetic item '||i,10000 FROM generate_series(1,50) AS i",[t]);
    await pool.query("INSERT INTO inventory(tenant_id,sku_id,on_hand) SELECT tenant_id,id,100 FROM catalog_skus WHERE tenant_id=$1 AND code LIKE 'PERF-%'",[t]);
-   await pool.query("INSERT INTO orders(tenant_id,id,number,sku_id,quantity,unit_price_minor) SELECT s.tenant_id,gen_random_uuid(),'PERF-'||s.id||'-'||i,s.id,1,s.unit_price_minor FROM catalog_skus s CROSS JOIN generate_series(1,20) i WHERE s.tenant_id=$1 AND s.code LIKE 'PERF-%'",[t]);
+   await pool.query("INSERT INTO orders(tenant_id,id,number,sku_id,quantity,unit_price_minor,status) SELECT s.tenant_id,gen_random_uuid(),'PERF-'||s.id||'-'||i,s.id,1,s.unit_price_minor,CASE WHEN i<=4 THEN 'DRAFT' WHEN i<=8 THEN 'RESERVED' WHEN i<=12 THEN 'PAYMENT_PENDING' ELSE 'PAID' END FROM catalog_skus s CROSS JOIN generate_series(1,20) i WHERE s.tenant_id=$1 AND s.code LIKE 'PERF-%'",[t]);
+   await pool.query("INSERT INTO reservations(tenant_id,id,order_id,sku_id,quantity,status,expires_at) SELECT tenant_id,gen_random_uuid(),id,sku_id,1,CASE WHEN status='PAID' THEN 'COMMITTED' ELSE 'ACTIVE' END,clock_timestamp()+interval '30 minutes' FROM orders WHERE tenant_id=$1 AND number LIKE 'PERF-%' AND status<>'DRAFT'",[t]);
+   await pool.query("UPDATE inventory i SET reserved=8,on_hand=92,committed_lifetime=8 FROM catalog_skus s WHERE s.tenant_id=i.tenant_id AND s.id=i.sku_id AND s.tenant_id=$1 AND s.code LIKE 'PERF-%'",[t]);
+   await pool.query("INSERT INTO payments(tenant_id,id,order_id,amount_minor,status,account,captured_minor,held_minor,refunded_minor) SELECT tenant_id,gen_random_uuid(),id,10000,CASE WHEN status='PAID' THEN 'SUCCEEDED' ELSE 'AWAITING_PAYMENT' END,'perf-fixture',CASE WHEN status='PAID' THEN 10000 ELSE 0 END,CASE WHEN status='PAID' THEN 1000 ELSE 0 END,CASE WHEN status='PAID' THEN 2000 ELSE 0 END FROM orders WHERE tenant_id=$1 AND number LIKE 'PERF-%' AND status IN ('PAID','PAYMENT_PENDING')",[t]);
+   await pool.query("INSERT INTO refunds(tenant_id,id,payment_id,amount_minor,reason,note,status,requester_id,fingerprint,expires_at,account) SELECT p.tenant_id,gen_random_uuid(),p.id,1000,'OTHER','Synthetic performance fixture',CASE WHEN i=1 THEN 'REQUESTED' ELSE 'SUCCEEDED' END,$2,'sha256:'||repeat('a',64),clock_timestamp()+interval '24 hours',p.account FROM payments p JOIN orders o ON o.tenant_id=p.tenant_id AND o.id=p.order_id CROSS JOIN generate_series(1,3) i WHERE p.tenant_id=$1 AND o.number LIKE 'PERF-%' AND p.status='SUCCEEDED'",[t,actor]);
+   await pool.query("INSERT INTO activity(tenant_id,id,aggregate_type,aggregate_id,type,actor_kind,actor_id,correlation_id,summary,data) SELECT o.tenant_id,gen_random_uuid(),'ORDER',o.id,'ORDER_CREATED','USER',$2,'perf-fixture','Synthetic performance history',jsonb_build_object('from',NULL,'to','DRAFT') FROM orders o CROSS JOIN generate_series(1,8) i WHERE o.tenant_id=$1 AND o.number LIKE 'PERF-%'",[t,actor]);
   }
-  const times:number[]=[];for(let i=0;i<21;i++){const start=performance.now(),r=await request(ids.operator,prefix+"/orders?search=PERF&stock=NONE&limit=25");const elapsed=performance.now()-start;expect(r.status).toBe(200);expect(r.body.items).toHaveLength(25);if(i)times.push(elapsed);}
-  times.sort((a,b)=>a-b);const p95=times[Math.ceil(times.length*.95)-1]!;
-  console.log("ORDER_LIST_P95_MS="+p95.toFixed(2)+"; sample=20; synthetic draft-only scale fixture, not full release performance test");
-  expect(p95).toBeLessThan(300);
- },30000);
+  const counts=(await pool.query("SELECT tenant_id,status,count(*)::int AS n FROM orders WHERE number LIKE 'PERF-%' GROUP BY tenant_id,status ORDER BY tenant_id,status")).rows;
+  console.log("PERF_MIXED_COUNTS="+JSON.stringify(counts));
+  const id=(await pool.query<{id:string}>("SELECT id FROM orders WHERE tenant_id=$1 AND number LIKE 'PERF-%' AND status='PAID' LIMIT 1",[ids.tenant])).rows[0]!.id;
+  for(const [name,path] of [["orders",prefix+"/orders?search=PERF&limit=25"],["detail",prefix+"/orders/"+id],["inventory",prefix+"/inventory?search=PERF&limit=25"]]){
+   const times:number[]=[];await request(ids.operator,path);
+   for(let batch=0;batch<20;batch++)await Promise.all(Array.from({length:5},async(_,i)=>{const start=performance.now(),r=await request(i%2?ids.finance:ids.operator,path);times.push(performance.now()-start);expect(r.status).toBe(200);}));
+   times.sort((a,b)=>a-b);const p95=times[Math.ceil(times.length*.95)-1]!;
+   console.log("PERF_"+name.toUpperCase()+"_P50_MS="+times[49]!.toFixed(2)+" P95_MS="+p95.toFixed(2)+" n=100 concurrency=5; local synthetic mixed-state fixture");
+   expect(p95).toBeLessThan(300);
+  }
+ },60000);
+
 });
