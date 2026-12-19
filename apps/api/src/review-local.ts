@@ -2,6 +2,7 @@
 import express from "express";
 import {randomUUID} from "node:crypto";
 import {readFile} from "node:fs/promises";
+import {spawnSync} from "node:child_process";
 import {resolve} from "node:path";
 import {createPool} from "../../../packages/db/src/pool.js";
 import {CommerceCommands} from "../../../packages/db/src/commerce.js";
@@ -36,7 +37,9 @@ async function notify(p:PaymentObservation){
 }
 async function seed(){
  await admin.query("CREATE SCHEMA "+schema);
- for(const f of ["001_orders_stock.sql","002_payments_jobs.sql","003_read_indexes.sql","004_audit_integrity.sql","005_membership_lock.sql"])await pool.query(await readFile(resolve("packages/db/migrations",f),"utf8"));
+ const migrationUrl=new URL(database);migrationUrl.searchParams.set("options","-c search_path="+schema);
+ const migration=spawnSync(process.execPath,["packages/db/scripts/migrate.mjs"],{env:{...process.env,DATABASE_URL:migrationUrl.href},encoding:"utf8"});
+ if(migration.status!==0)throw Error("Local review migration failed: "+migration.stderr);
  await pool.query("INSERT INTO tenants VALUES($1,'Northstar Supply'),($2,'Cedar Workshop')",[tenant,foreign]);
  for(const p of people){
   await pool.query("INSERT INTO users(id,issuer,subject,display_name) VALUES($1,'https://accounts.google.com',$2,$3)",[p.id,p.subject,p.name]);
