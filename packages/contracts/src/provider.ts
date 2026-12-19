@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Id, Currency, PositiveMoney, Money, Quantity, Instant, Version } from "./index.js";
+import { Id, Currency, PositiveMoney, Money, Quantity, Instant, Version } from "./schemas.js";
 export const ProviderKey = z.string().min(1).max(255);
 export const CheckoutIntent = z.strictObject({operationId:Id,tenantId:Id,orderId:Id,skuName:z.string().min(1),quantity:Quantity,unitPriceMinor:PositiveMoney,currency:Currency,expiresAt:Instant,successUrl:z.url(),cancelUrl:z.url()});
 export const RefundIntent = z.strictObject({operationId:Id,paymentIntentId:z.string().regex(/^pi_/),amountMinor:PositiveMoney,currency:Currency});
