@@ -34,7 +34,7 @@ jobs:
         run: |
           git config user.email integration-ci@example.invalid
           git config user.name integration-ci
-          git merge --no-edit 947b17ed8d46025a1d17044761861b6a1a568288
+          git merge --no-edit 55cb35c04e7d6819a49e901156995b5c27df2018
           git merge --no-edit 5a05f3d33ff376a43b6da5f16768a4cb4cc000f5
           git merge --no-edit 6bf5c77427cfa7ef17a520dcadc0e16e915d49fa
           git log -5 --oneline
@@ -68,6 +68,8 @@ jobs:
           echo "PREVIOUS_RUNTIME_DIR=$RUNNER_TEMP/commerceos-previous/.runtime" >> "$GITHUB_ENV"
       - name: Migration and separate-database restore rehearsal
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        env:
+          PG16_CONTAINER_ID: ${{ job.services.postgres.id }}
         run: node scripts/verify-migration-restore.mjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
