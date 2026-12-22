@@ -1,16 +1,18 @@
 # CommerceOS
 
+[Browse the application source](https://github.com/gpower-crypto/commerceos/tree/review/local-acceptance) · [Run locally](#run-locally)
+
 **Merchant operations, with reliable stock and money movement.**
 
 CommerceOS is a full-stack merchant console for managing orders, reserving inventory, initiating hosted Checkout, requesting partial refunds and independently approving financial adjustments. It is built around a practical question: **what happens when a payment or refund may have succeeded, but the application cannot yet prove it?**
 
 The application keeps inventory and refund capacity held until authoritative evidence permits a transition, separates requesters from approvers, and provides a durable audit trail. An optional controlled AI workflow helps operators prepare evidence-backed refund proposals without giving the model authority to move money.
 
-**Portfolio status:** implementation complete within the local synthetic scope. Verified application and AI simulator; external Stripe, Google OAuth, live model evaluation and cloud deployment are intentionally deferred. This is not a live merchant service.
+The local application runs with synthetic merchant data and simulated Google, Stripe and AI services. The UI, database transactions and recovery worker are functional; external accounts and live payments are not required.
 
 ![CommerceOS orders console — actual local application](docs/screenshots/orders.png)
 
-[Product walkthrough](docs/walkthrough.md) · [Engineering architecture](docs/engineering.md) · [Interview guide](docs/interview-guide.md) · [Verified evidence](docs/evidence/local-acceptance-handoff.md)
+[Product walkthrough](docs/walkthrough.md) · [Engineering architecture](docs/engineering.md) · [Test evidence](docs/evidence/local-acceptance-handoff.md)
 
 ## Product workflows
 
@@ -27,13 +29,11 @@ Explore the full [order detail](docs/screenshots/order-detail.png), [AI proposal
 
 ## Run locally
 
-Requires Git, Node **24.24.0**, pnpm **10.24.0**, Docker with Compose, and access to this repository. Install pnpm with `npm install --global pnpm@10.24.0` if needed.
+Requires Git, Node **24.24.0**, pnpm **10.24.0**, and Docker with Compose. Install pnpm with `npm install --global pnpm@10.24.0` if needed.
 
 ```sh
-git clone https://github.com/gpower-crypto/commerceos.git
+git clone --branch review/local-acceptance https://github.com/gpower-crypto/commerceos.git
 cd commerceos
-git fetch origin
-git switch --detach origin/review/local-acceptance
 docker compose up -d --wait db
 pnpm install --frozen-lockfile
 node scripts/local-build.mjs
@@ -53,7 +53,7 @@ Use separate browser profiles for Alex and Sam. Five seeded Northstar orders cov
 
 **Try the product:** create an order → reserve stock → complete simulated Checkout → request a partial refund → approve as finance → inspect settlement and activity. On an eligible paid order, analyze a documented synthetic case, review the proposed refund, confirm once, and inspect its evidence in finance approval. See the [five-minute walkthrough](docs/walkthrough.md) for exact steps.
 
-Stop with Ctrl+C, then `docker compose down`. Do not point the review harness or tests at the persistent sandbox database. To reproduce an exact verified revision, check out the full head SHA from the [acceptance PR](https://github.com/gpower-crypto/commerceos/pull/15) instead of the moving branch. No branch assembly is required. After authorized default-branch promotion, use the approved default-branch revision.
+Stop with Ctrl+C, then `docker compose down`. Do not point the review harness or tests at the persistent sandbox database. 
 
 ## Architecture
 
@@ -92,7 +92,7 @@ Linux hosts may need `pnpm exec playwright install --with-deps chromium firefox`
 
 [![Integrated local acceptance](https://github.com/gpower-crypto/commerceos/actions/workflows/workstream-checkpoints.yml/badge.svg?branch=review%2Flocal-acceptance)](https://github.com/gpower-crypto/commerceos/actions/runs/50506614462)
 
-The verified consolidated application run [50506614462](https://github.com/gpower-crypto/commerceos/actions/runs/50506614462) passed **95/95** tests: 57 core, 37 controlled AI evaluation/database checks, 1 AI end-to-end browser workflow. It also passed PostgreSQL migration/backup/restore, previous-runtime recovery, a non-root local image build, credential pattern scan and dependency audit. The portfolio documentation/assets are additive; current review evidence is recorded on PR #15.
+The verified consolidated application run [50506614462](https://github.com/gpower-crypto/commerceos/actions/runs/50506614462) passed **95/95** tests: 57 core, 37 controlled AI evaluation/database checks, 1 AI end-to-end browser workflow. It also passed PostgreSQL migration/backup/restore, previous-runtime recovery, a non-root local image build, credential pattern scan and dependency audit.
 
 | Local synthetic measurement | Observed | Target |
 | --- | ---: | ---: |
@@ -118,10 +118,9 @@ Two tenants, 50 SKUs and 1,000 mixed-state orders per tenant; 100 requests per A
 | `packages/contracts/`, `packages/db/migrations/` | Shared schemas and database invariants |
 | `tests/deploy/`, `tests/evals/` | Browser, recovery, performance and controlled AI evidence |
 
-## Deliberate scope and next steps
+## Application scope
 
-One SKU line per order, one location, USD, one Checkout attempt per order, seeded membership, sandbox-only provider, no storefront, shipping, returns or live settlement. Refunds do not restock inventory. Actual Stripe/Google/model configuration and deployment are not prerequisites for the local portfolio.
+One SKU line per order, one location, USD, one Checkout attempt per order, seeded membership, sandbox-only provider, no storefront, shipping, returns or live settlement. Refunds do not restock inventory. The local environment uses simulated external services; live provider configuration and hosting are documented separately.
 
 [External sandbox instructions](docs/runbook/sandbox-verification.md) · [Real-model evaluation instructions](docs/ai/controlled-refunds.md) · [Future GCP / Vercel / Supabase mapping](docs/runbook/future-hosting.md).
 
-This candidate is prepared for independent review and authorized merge; default-branch promotion and public visibility require explicit approval. [Review handoff](docs/evidence/local-acceptance-handoff.md).
