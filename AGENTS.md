@@ -4,3 +4,6 @@ Use separate branch/worktree from approved integration/v1 commit; do not merge y
 Run pnpm install --frozen-lockfile, pnpm lint, pnpm typecheck, pnpm test, pnpm build. W1/W4 add real PostgreSQL integration and W3 browser commands; no placeholders masquerading as passed. No lockfile fabrication; regenerate with pinned pnpm, review resolution and audit. 
 
 No billable infrastructure provisioning without explicit owner approval of W4's economical configuration and costs. $75/month is not authorization. Shared dispatch arithmetic, schema and fixture checks are not evidence of real database-backed lease ownership or financial correctness; implement/verify the real ports in W1/W2.
+
+## Current phase — owner direction 2026-12-19
+Feature-development phase concluded at accepted integrated run 50502503831. The W6 increment was separately authorized and included in the verified local candidate. Review the consolidated acceptance branch and handoff; no new features or unnecessary optimization. Preserve external verification instructions; GCP/Vercel/Supabase are planning targets only. No merge into integration/v1 or main without fresh independent review and explicit owner approval for the exact candidate head. No external configuration, resource provisioning, spending or deployment authorized.

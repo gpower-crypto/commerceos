@@ -1,0 +1,18 @@
+**/node_modules
+.git
+.runtime
+**/dist
+test-results
+coverage
+.env
+.env.*
+**/.env
+**/.env.*
+*.pem
+*.key
+*.dump
+**/*.dump
+tests/browser/test-results
+
+# Portfolio evidence is documentation, not application build input.
+docs/screenshots/

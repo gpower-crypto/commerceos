@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.json","compilerOptions":{"noEmit":false,"rootDir":".","outDir":".runtime","sourceMap":true},"include":["packages/**/src/**/*.ts","apps/api/src/**/*.ts","apps/worker/src/**/*.ts"],"exclude":["**/*.test.ts","**/node_modules/**","**/dist/**"]}

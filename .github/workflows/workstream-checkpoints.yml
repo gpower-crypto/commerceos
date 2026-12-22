@@ -1,0 +1,99 @@
+name: Integrated local acceptance
+on:
+  pull_request:
+    branches: [integration/v1, main]
+  push:
+    branches: [integration/v1, main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: integrated-checkpoint-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  integrated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: commerceos_test
+          POSTGRES_USER: commerceos_local
+          POSTGRES_PASSWORD: commerceos_local_only
+        ports: [55432:5432]
+        options: >-
+          --health-cmd "pg_isready -U commerceos_local -d commerceos_test"
+          --health-interval 2s --health-timeout 3s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgresql://commerceos_local:commerceos_local_only@127.0.0.1:55432/commerceos_test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Record exact checked-out source revision (no branch assembly)
+        run: |
+          git config user.email integration-ci@example.invalid
+          git config user.name integration-ci
+          git log -1 --format='SOURCE_REVISION=%H TREE=%T'
+          git status --porcelain
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - run: npm install --global pnpm@10.24.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm --filter @commerceos/api exec tsc --noEmit -p tsconfig.json
+      - run: pnpm --filter @commerceos/worker exec tsc --noEmit -p tsconfig.json
+      - run: pnpm --filter @commerceos/web exec tsc --noEmit -p tsconfig.json
+      - run: pnpm build
+      - name: Verify compiled shared package from actual downstream workspace
+        run: pnpm --filter @commerceos/api exec node --input-type=module -e 'import { OrderDetail, routes, DispatchGrant, OperationContext, VerifiedEventHint } from "@commerceos/contracts"; if (!OrderDetail || !routes.checkout || !DispatchGrant || !OperationContext || !VerifiedEventHint) process.exit(1)'
+      - id: runtime
+        run: node scripts/local-build.mjs
+      - run: node --check apps/api/scripts/identify-google.mjs && node --check packages/db/scripts/setup-runtime-role.mjs && node --check scripts/assemble-review.mjs
+      - run: docker compose -f compose.sandbox.yaml config --quiet
+      - run: pnpm exec playwright install --with-deps chromium firefox
+      - name: Core deterministic and browser acceptance
+        run: pnpm exec vitest run --no-file-parallelism --exclude 'tests/evals/**' --exclude 'tests/deploy/ai-browser.test.ts'
+      - name: Controlled AI eval and database enforcement (independent of core test outcome)
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        run: pnpm exec vitest run tests/evals/ai-refund.test.ts --no-file-parallelism
+      - name: Controlled AI browser journey (independent of other tests)
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        run: pnpm exec vitest run tests/deploy/ai-browser.test.ts --no-file-parallelism
+      - name: Build previous verified application for additive-schema rollback
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/commerceos-previous" f91963008939164b3d9060b0f9b6195915f72e2b
+          cd "$RUNNER_TEMP/commerceos-previous"
+          git merge --no-edit 31aebe1d53fe02f28e2ab7efb0f8089d4e27bc0e
+          git merge --no-edit b96d933ebebdd439be4bd2f13a3f4124fa54a2b6
+          git merge --no-edit aad0fdd7686be3ee135b25ea7c6c257714311e1d
+          pnpm install --offline --frozen-lockfile
+          node scripts/local-build.mjs
+          echo "PREVIOUS_RUNTIME_DIR=$RUNNER_TEMP/commerceos-previous/.runtime" >> "$GITHUB_ENV"
+      - name: Migration and separate-database restore rehearsal
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        env:
+          PG16_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: node scripts/verify-migration-restore.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: integrated-product-evidence
+          path: test-results/integrated
+          if-no-files-found: warn
+      - run: pnpm --filter @commerceos/worker exec node scripts/verify-stripe.mjs
+      - name: Build and inspect local runtime image (no push or deployment)
+        run: |
+          docker build --build-arg COMMIT_SHA=$(git rev-parse HEAD) -t commerceos:ci .
+          docker image inspect commerceos:ci --format 'IMAGE_ID={{.Id}} USER={{.Config.User}}'
+          docker run --rm --entrypoint node commerceos:ci --version
+          docker run --rm --entrypoint sh commerceos:ci -c 'test -f .runtime/apps/api/src/server.js && test ! -f .runtime/apps/api/src/review-local.js && test ! -f .runtime/apps/worker/src/test-provider.js'
+      - run: node --check scripts/eval-controlled-model.mjs && node scripts/eval-controlled-model.mjs
+      - run: node scripts/scan-secrets.mjs
+      - run: pnpm audit --audit-level moderate
+      - run: git diff --exit-code -- pnpm-lock.yaml
